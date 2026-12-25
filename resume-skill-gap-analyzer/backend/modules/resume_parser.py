@@ -521,8 +521,11 @@ class ResumeParser:
                 info["name"] = first_line
 
         # Education — find lines containing education keywords
+        # (under the Education heading if there is one, so jobs such as
+        # "Software Engineering Intern" are not mistaken for a degree).
         education_lines = []
-        for line in text.split("\n"):
+        heading = re.search(r"^\W*(?:education|academic)[^\n]{0,30}$", text, re.IGNORECASE | re.MULTILINE)
+        for line in text[heading.end() if heading else 0:].split("\n"):
             line_stripped = line.strip()
             if any(kw.lower() in line_stripped.lower() for kw in self.EDUCATION_KEYWORDS):
                 if len(line_stripped) > 5 and len(line_stripped) < 200:

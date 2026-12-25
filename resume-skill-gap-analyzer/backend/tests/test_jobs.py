@@ -138,15 +138,11 @@ def test_delete_everything_only_deletes_your_own(app, visitor):
     assert len(other.call("GET", "/jobs").json()["jobs"]) == 1
 
 
-def test_old_candidate_uploads_are_deleted_only_when_nobody_can_open_them(app, monkeypatch):
+def test_candidate_uploads_are_deleted_after_a_week(app):
     db = main.state.db
     old, new = db.insert_candidate({"name": "Old"}), db.insert_candidate({"name": "New"})
     with db._connect() as conn:
         conn.execute("UPDATE candidates SET created_at = ? WHERE id = ?", (time.time() - 8 * 86400, old))
-    monkeypatch.setattr(main.state, "auth", main.AuthService("secret", "a password"))
-    main.delete_old_data()
-    assert db.get_candidate(old)
-    monkeypatch.setattr(main.state, "auth", main.AuthService("secret", ""))
     main.delete_old_data()
     assert db.get_candidate(old) is None and db.get_candidate(new)
 
@@ -223,6 +219,11 @@ def test_a_resume_is_read_and_matched_with_proof(visitor):
     assert docker["found"] and not docker["from_work"]
     text = visitor.call("GET", f"/jobs/{job}/applicants/{person['id']}/resume").json()["text"]
     assert text.startswith("Asha Verma")
+
+
+def test_a_job_title_is_not_an_education(app):
+    text = "Asha Verma\nEXPERIENCE\nSoftware Engineering Intern, Acme\nEDUCATION\nB.Tech in IT, Example College"
+    assert main.state.resume_parser.extract_personal_info(text)["education"] == "B.Tech in IT, Example College"
 
 
 def test_decisions_survive_a_newer_resume(visitor):

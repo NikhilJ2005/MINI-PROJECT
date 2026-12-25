@@ -1,12 +1,10 @@
 import { useState, useEffect } from "react";
 import { apiJson } from "./api";
 import { getMyRoles } from "./session";
-import { useUserRole } from "./UserRoleContext";
 import "./cssFile/Role.css";
 
 function Role({onTargetSet}) {
-    const { userRole } = useUserRole();
-    const myRoles = userRole === "candidate" ? Object.keys(getMyRoles()) : [];
+    const myRoles = Object.keys(getMyRoles());
     const [jobRoles, setJobRoles] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");

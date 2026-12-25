@@ -1,10 +1,10 @@
-// What this browser remembers: the recruiter sign-in, and a candidate's own
-// analyses and custom roles. Nothing here is shared with other visitors.
+// What this browser remembers: the recruiter's demo workspace, and a candidate's
+// own analyses and custom roles. Nothing here is shared with other visitors.
 
-const TOKEN_KEY = "recruiterToken";
+const WORKSPACE_KEY = "workspaceToken";
 const ANALYSES_KEY = "myAnalyses";
 const ROLES_KEY = "myRoles";
-export const SIGNED_OUT_EVENT = "recruiter-signed-out";
+export const SIGNED_OUT_EVENT = "workspace-ended";
 
 function read(key, fallback) {
   try {
@@ -14,12 +14,13 @@ function read(key, fallback) {
   }
 }
 
-export const getRecruiterToken = () => localStorage.getItem(TOKEN_KEY) || "";
-export const saveRecruiterToken = (token) => localStorage.setItem(TOKEN_KEY, token);
+export const getWorkspaceToken = () => localStorage.getItem(WORKSPACE_KEY) || "";
+export const saveWorkspaceToken = (token) => localStorage.setItem(WORKSPACE_KEY, token);
 
-export function signOutRecruiter() {
-  localStorage.removeItem(TOKEN_KEY);
-  window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+/** Forget the workspace. `message` tells the visitor why, on the first screen. */
+export function endWorkspace(message = "") {
+  localStorage.removeItem(WORKSPACE_KEY);
+  window.dispatchEvent(new CustomEvent(SIGNED_OUT_EVENT, { detail: message }));
 }
 
 export const getMyAnalyses = () => read(ANALYSES_KEY, []);

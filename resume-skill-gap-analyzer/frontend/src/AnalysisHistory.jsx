@@ -1,10 +1,9 @@
-import { useState, useEffect, memo } from "react";
+import { useState, memo } from "react";
 import "./cssFile/AnalysisHistory.css";
 
 import { analysisHeaders, apiJson } from "./api";
 import { showToast } from "./Toast";
 import { getMyAnalyses } from "./session";
-import { useUserRole } from "./UserRoleContext";
 
 function groupByDate(analyses) {
   const now = new Date();
@@ -34,25 +33,13 @@ function scoreColor(score) {
 }
 
 const AnalysisHistory = memo(function AnalysisHistory({
-  refreshKey,
   activeAnalysisId,
   onSelect,
   onNewAnalysis,
 }) {
-  const { userRole } = useUserRole();
-  const isRecruiter = userRole === "recruiter";
-  // Candidates see only what this browser analyzed; recruiters see everyone.
-  const [analyses, setAnalyses] = useState(() => (isRecruiter ? [] : getMyAnalyses()));
+  const [analyses] = useState(getMyAnalyses); // only what this browser analyzed
   const [loadingId, setLoadingId] = useState(null);
-  const [fetchError, setFetchError] = useState("");
   const [search, setSearch] = useState("");
-
-  useEffect(() => {
-    if (!isRecruiter) return;
-    apiJson("/analysis-history?limit=50")
-      .then((data) => { setAnalyses(data.analyses || []); setFetchError(""); })
-      .catch((err) => setFetchError(err.message));
-  }, [refreshKey, isRecruiter]);
 
   async function handleSelect({ analysis_id: analysisId, access_token: token }) {
     if (loadingId) return;
@@ -111,9 +98,7 @@ const AnalysisHistory = memo(function AnalysisHistory({
         )}
       </div>
 
-      {fetchError ? (
-        <p className="history-empty">{fetchError}</p>
-      ) : analyses.length === 0 ? (
+      {analyses.length === 0 ? (
         <p className="history-empty">No analyses yet. Run your first analysis to see it here.</p>
       ) : filtered.length === 0 ? (
         <p className="history-empty">No results for &ldquo;{search}&rdquo;.</p>

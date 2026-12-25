@@ -192,37 +192,12 @@
   .role-brand-name { font-size: 1.6rem; }
 }
 
-/* Recruiter sign-in */
-.recruiter-login {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  max-width: 380px;
-  margin: 0 auto;
-  padding: 2rem;
-  text-align: left;
-  background: var(--card-bg, #fff);
-  color: var(--text-dark);
-  border: 1px solid var(--color-border);
-  border-radius: 16px;
+.role-selector-privacy {
+  max-width: 620px;
+  margin: 28px auto 0;
+  color: rgba(255,255,255,0.7);
+  font-size: 0.85rem;
 }
 
-.recruiter-login-actions {
-  display: flex;
-  gap: 0.75rem;
-  align-items: center;
-}
-
-.recruiter-login-actions .submit-btn {
-  flex: 1;
-  margin: 0;
-}
-
-.recruiter-login-back {
-  padding: 0.75rem 1.25rem;
-  background: none;
-  color: var(--text-dark);
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  cursor: pointer;
-}
+.role-card:disabled { cursor: wait; }
+.role-card:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }

@@ -5,14 +5,12 @@ import Role from "./Role";
 import { useState, useEffect, useRef } from "react";
 import { apiJson } from "./api";
 import { getMyRoles, rememberAnalysis } from "./session";
-import { useUserRole } from "./UserRoleContext";
 
 function InputSection({onError,onAnalyze,obtainedReport}) {
     const [resumeFile, setResumeFile] = useState(null);
     const [gitHubUserName, setGitHubUserName] = useState("");
     const [targetRole, setTargetRole] = useState("");
     const [loading, setLoading] = useState(false);
-    const { userRole } = useUserRole();
     const formRef = useRef(null);
 
     // Ctrl+Enter shortcut to submit
@@ -44,13 +42,13 @@ function InputSection({onError,onAnalyze,obtainedReport}) {
         formData.append("resume_file", resumeFile);
         formData.append("github_username", gitHubUserName);
         formData.append("target_role", targetRole);
-        const customRole = userRole === "candidate" && getMyRoles()[targetRole];
+        const customRole = getMyRoles()[targetRole];
         if (customRole) formData.append("custom_role", JSON.stringify(customRole));
         setLoading(true);
         onAnalyze(true);
         try {
             const report = await apiJson("/analyze", { method: "POST", body: formData });
-            if (userRole === "candidate") rememberAnalysis(report, resumeFile.name);
+            rememberAnalysis(report, resumeFile.name);
             obtainedReport(report);
         } catch (err) {
             onError("Analysis failed: " + err.message);

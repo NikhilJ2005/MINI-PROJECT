@@ -1,40 +1,43 @@
 import { createContext, useContext, useState, useCallback, useEffect } from "react";
-import { getRecruiterToken, signOutRecruiter, SIGNED_OUT_EVENT } from "./session";
+import { getWorkspaceToken, SIGNED_OUT_EVENT } from "./session";
 
 const UserRoleContext = createContext(null);
 
 function storedRole() {
   const role = localStorage.getItem("userRole");
-  // Being a recruiter needs a sign-in, not just a saved choice.
-  if (role === "recruiter" && !getRecruiterToken()) return null;
+  // The recruiter side needs a workspace, not just a saved choice.
+  if (role === "recruiter" && !getWorkspaceToken()) return null;
   return role;
 }
 
 export function UserRoleProvider({ children }) {
   const [userRole, setUserRoleState] = useState(storedRole);
+  const [notice, setNotice] = useState("");
 
   const setUserRole = useCallback((role) => {
     localStorage.setItem("userRole", role);
+    setNotice("");
     setUserRoleState(role);
   }, []);
 
+  // Keeps the workspace, so a recruiter can switch away and come back to it.
   const switchRole = useCallback(() => {
     localStorage.removeItem("userRole");
-    signOutRecruiter();
     setUserRoleState(null);
   }, []);
 
-  // The server can end a recruiter session, for example after 12 hours.
+  // A workspace ends after a week, or when the visitor deletes it.
   useEffect(() => {
-    const handleSignedOut = () => {
+    const handleEnded = (e) => {
+      setNotice(e.detail);
       setUserRoleState((role) => (role === "recruiter" ? null : role));
     };
-    window.addEventListener(SIGNED_OUT_EVENT, handleSignedOut);
-    return () => window.removeEventListener(SIGNED_OUT_EVENT, handleSignedOut);
+    window.addEventListener(SIGNED_OUT_EVENT, handleEnded);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, handleEnded);
   }, []);
 
   return (
-    <UserRoleContext.Provider value={{ userRole, setUserRole, switchRole }}>
+    <UserRoleContext.Provider value={{ userRole, setUserRole, switchRole, notice }}>
       {children}
     </UserRoleContext.Provider>
   );

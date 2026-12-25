@@ -1,64 +1,51 @@
 # Resume Skill Gap Analyzer
 
-An AI-powered recruiting platform that analyzes resumes and GitHub profiles to identify skill gaps for target job roles. Features ML-based skill prediction, Groq LLM integration, and a modern React dashboard.
+**"I got 50 resumes for one job. Who should I interview first, and why?"**
+
+SkillSync ranks resumes against a job and shows the resume line behind every skill. It is made for small companies and college placement cells that sort resumes by hand. Candidates can also check their own resume against a role before they apply.
 
 ---
 
-## Key Features
+## What it does
 
-- **Multi-format Resume Parsing**: PDF, DOCX, and TXT support with spaCy NLP + regex extraction
-- **GitHub Deep Analysis**: Analyzes repos, languages, topics, dependencies, and READMEs
-- **300+ Skills Database**: Comprehensive skills master with alias/synonym resolution (JS→JavaScript, k8s→Kubernetes)
-- **20 Job Roles**: From Data Scientist to Blockchain Developer
-- **ML Skill Prediction**: Logistic Regression + Decision Tree ensemble with cross-validation
-- **Groq LLM Integration** (optional): AI-enhanced skill extraction, resume coaching, interview prep, and learning paths
-- **Batch Analysis**: Upload multiple resumes, rank candidates automatically
-- **Candidate Comparison**: Side-by-side radar chart comparison
-- **PDF/CSV Export**: Download analysis reports
-- **Dark Mode**: Full theme support with keyboard shortcuts
-- **Docker Support**: One-command deployment with docker-compose
-- **Rate Limiting**: API protection with slowapi
+**For recruiters**
+- Paste a job description. The app suggests the skills, and you choose the must-haves
+- Drop in up to 50 resumes at once: PDF, Word, text or a ZIP
+- Get a ranked list with must-haves met, what is missing, and the proof for each skill
+- Mark people as Shortlist, Maybe or Reject, add notes, and download an Excel file
+
+**For candidates**
+- See which skills a role needs that your resume does not show
+- Get AI resume tips, likely interview questions and a learning path (needs a Groq key)
+- Skills found on your GitHub are marked as verified. GitHub never lowers a score
+
+**Demo sign-in:** one click, with no email or password. Each visitor gets a private workspace that is deleted after 7 days.
+
+---
+
+## How ranking works
+
+People are ordered by:
+1. How many **must-haves** their resume shows
+2. How many of those appear in a **job or project**, not only in a skills list
+3. How many **nice-to-haves** it shows
+
+People with equal results share a rank. There is no hidden score. The code is in `backend/modules/resume_match.py` and uses plain text matching, so it is fast and gives the same answer every time.
+
+It reads words, not people. It can miss a skill that is described in an unusual way, and it cannot tell whether a claim is true, so a person should always check the proof and decide.
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    REACT FRONTEND (Vite + JSX)                       │
-│   Upload Resume + GitHub Username + Target Role  →  [Analyze]        │
-│   Tabs: Analyze│Batch│Candidates│Rankings│Compare│JD Parser│Dashboard │
-└──────────────────────────────┬──────────────────────────────────────┘
-                               │  POST /analyze
-                               ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                      FASTAPI BACKEND (main.py)                       │
-│                                                                      │
-│  ┌──────────────┐   ┌──────────────────┐   ┌───────────────────┐    │
-│  │ Resume Parser │   │ GitHub Analyzer  │   │  Skills Master    │    │
-│  │(spaCy+Regex+ │   │ (REST API v3 +   │   │  300+ skills      │    │
-│  │ DOCX+Aliases)│   │  Deep Analysis)  │   │  + 20 Job Roles   │    │
-│  └──────┬───────┘   └────────┬─────────┘   └─────────┬─────────┘    │
-│         │                    │                        │              │
-│         ▼                    ▼                        ▼              │
-│  ┌──────────────────────────────────────────────────────────────┐    │
-│  │         Feature Engineering → ML Models → Gap Analysis       │    │
-│  └──────────────────────────┬───────────────────────────────────┘    │
-│                              │                                       │
-│  ┌──────────────────────────▼───────────────────────────────────┐    │
-│  │     Groq LLM (Optional) — gpt-oss via Groq Cloud            │    │
-│  │  AI Skill Extraction│Resume Coach│Interview Prep│Learn Path  │    │
-│  └──────────────────────────┬───────────────────────────────────┘    │
-│                              ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────┐    │
-│  │              Report Generator + SQLite Database               │    │
-│  └──────────────────────────┬───────────────────────────────────┘    │
-└──────────────────────────────┼──────────────────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                     RESULTS DASHBOARD                                │
-│  Score Card│Radar Chart│Skill Table│AI Coach│Interview Prep│Learn   │
-└─────────────────────────────────────────────────────────────────────┘
+React (Vite) ──► FastAPI
+                  ├── jobs_api.py       jobs, applicants, decisions, Excel export
+                  │     ├── resume_parser.py   file → text, name, contact details
+                  │     ├── resume_match.py    text → skills, proof and rank
+                  │     └── job_store.py       private workspaces (SQLite)
+                  └── main.py           candidate analysis
+                        └── parser → GitHub → ML models → gap analysis → Groq (optional) → report
 ```
 
 ---
@@ -68,8 +55,8 @@ An AI-powered recruiting platform that analyzes resumes and GitHub profiles to i
 ### Option A: Railway (Recommended for Hosting — $5/mo)
 
 1. Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub Repo** and pick this repo. The root `Dockerfile` builds the frontend and backend into one service.
-2. Under **Variables**, add `RECRUITER_PASSWORD`, `GITHUB_TOKEN` and `GROQ_API_KEY`.
-3. Attach a **volume** mounted at `/data`, and add the variable `RAILWAY_RUN_UID=0` so the app can write to it. Without a volume, every redeploy deletes all candidates.
+2. Under **Variables**, add `GROQ_API_KEY` and `GITHUB_TOKEN`. Both are optional.
+3. Attach a **volume** mounted at `/data`, and add the variable `RAILWAY_RUN_UID=0` so the app can write to it. Without a volume, every redeploy deletes everyone's jobs and resumes early.
    Do not mount it at `/app/data`: that hides the app's own data files and it will not start.
 
 > Railway gives $5 free trial credit (no card needed). The $5/mo Hobby plan provides 8GB RAM and no cold starts.
@@ -95,7 +82,7 @@ python -m spacy download en_core_web_sm
 
 # Configure environment
 cp .env.example .env
-# Edit .env: add RECRUITER_PASSWORD, GITHUB_TOKEN and GROQ_API_KEY
+# Edit .env: add GROQ_API_KEY and GITHUB_TOKEN (both optional)
 
 uvicorn main:app --reload --port 8000
 ```
@@ -111,7 +98,7 @@ npm run dev
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `RECRUITER_PASSWORD` | For recruiter features | Password for the recruiter area. Without it, that area stays locked |
+| `RECRUITER_PASSWORD` | No | Unlocks the older password-protected API below. The website does not use it |
 | `GITHUB_TOKEN` | Recommended | GitHub personal access token (60→5000 req/hr) |
 | `GROQ_API_KEY` | No | Groq Cloud API key for LLM features |
 | `GROQ_MODELS` | No | Groq models to use, best first |
@@ -124,13 +111,22 @@ npm run dev
 
 ## API Endpoints
 
-Recruiter endpoints need an `Authorization: Bearer <token>` header from `/login`.
+Workspace endpoints need the token from `/demo/recruiter` in an `X-Workspace-Token` header. Password endpoints are the older API, which no longer has screens. They need an `Authorization: Bearer <token>` header from `/login`.
 
 | Method | Path | Access | Description |
 |--------|------|--------|-------------|
 | GET | `/health` | Public | Health check |
 | GET | `/config` | Public | Which features are turned on |
-| POST | `/login` | Public | Recruiter sign-in |
+| POST | `/demo/recruiter` | Public | Open a private workspace with a sample job |
+| GET, POST | `/jobs` | Workspace | List or create jobs |
+| POST | `/jobs/suggest-skills` | Workspace | Suggest a title and skills from a job description |
+| GET, PUT, DELETE | `/jobs/{id}` | Workspace | Ranked applicants, edit and re-rank, delete |
+| POST | `/jobs/{id}/applicants` | Workspace | Add one resume |
+| PATCH, DELETE | `/jobs/{id}/applicants/{id}` | Workspace | Save a decision or notes, remove a person |
+| GET | `/jobs/{id}/applicants/{id}/resume` | Workspace | Resume text |
+| GET | `/jobs/{id}/export` | Workspace | Excel file |
+| DELETE | `/workspace` | Workspace | Delete everything in the workspace |
+| POST | `/login` | Public | Password sign-in |
 | GET | `/job-roles`, `/skills-master` | Public | Job roles and skills |
 | POST | `/analyze`, `/analyze-text` | Public | Analyze one resume (file or text) |
 | POST | `/parse-job-description` | Public | Extract skills from a job description |
@@ -169,9 +165,9 @@ All LLM features are **optional** — the app works fully without them.
 - The training labels come from hand-written rules, so the reported accuracy shows how well the models learned those rules, not how well they predict hiring results
 
 ### Skill Gap Scoring
-1. **Match Score**: each required skill earns 1.0 if it is on both the resume and GitHub, or 0.4 if only on the resume. If GitHub cannot be reached, resume skills earn full credit and the report says so
-2. **Per-Skill Status**: Strong | Claimed | Unclaimed (GitHub only) | Missing
-3. **Confidence**: Average ML probability across required skills
+1. **Match Score**: the share of required skills that are on the resume
+2. **Per-Skill Status**: Verified (also on GitHub) | On resume | Add to resume (GitHub only) | Missing
+3. The ML output is shown for information only. It does not change the match score or the recruiter ranking
 
 ---
 
@@ -180,12 +176,15 @@ All LLM features are **optional** — the app works fully without them.
 ```
 resume-skill-gap-analyzer/
 ├── backend/
-│   ├── main.py                      # FastAPI app with 19 endpoints
+│   ├── main.py                      # FastAPI app and candidate analysis
+│   ├── jobs_api.py                  # Recruiter jobs, applicants and export
 │   ├── requirements.in              # Direct Python dependencies (edit this one)
 │   ├── requirements.txt             # Exact versions, generated from requirements.in
 │   ├── .env                         # API keys (gitignored)
 │   ├── modules/
-│   │   ├── auth.py                  # Recruiter sign-in and report access
+│   │   ├── auth.py                  # Password sign-in and report access
+│   │   ├── job_store.py             # Private workspaces, jobs and applicants
+│   │   ├── resume_match.py          # Skill matching with proof, and ranking
 │   │   ├── resume_parser.py         # PDF/DOCX/TXT + skill extraction + aliases
 │   │   ├── github_analyzer.py       # GitHub API deep analysis
 │   │   ├── feature_engineering.py   # ML feature vectors
@@ -196,15 +195,18 @@ resume-skill-gap-analyzer/
 │   │   └── database.py            # SQLite persistence
 │   └── data/
 │       ├── skills_master.json      # 300+ skills across 6 categories
+│       ├── sample_job.json         # The demo job and its made-up applicants
 │       ├── job_roles.json          # 20 job roles with requirements
 │       ├── skill_aliases.json      # 150+ alias→canonical mappings
 │       └── dataset_loader.py       # HuggingFace dataset integration
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx                 # Main app with 7 tabs + dark mode
+│   │   ├── App.jsx                 # Picks the recruiter or candidate side
+│   │   ├── recruiter/              # Jobs, applicants, resume upload
+│   │   ├── CandidateApp.jsx        # Candidate side
 │   │   ├── Results.jsx             # Analysis results + AI sections
 │   │   ├── ErrorBoundary.jsx       # Error recovery component
-│   │   └── ... (18 components)
+│   │   └── ...
 │   └── package.json
 ├── Dockerfile                       # Backend Docker image
 ├── docker-compose.yml              # Full stack deployment
@@ -218,8 +220,7 @@ resume-skill-gap-analyzer/
 
 | Shortcut | Action |
 |----------|--------|
-| `Alt+1-7` | Switch tabs |
-| `Alt+N` | New analysis |
+| `Alt+1-3` | Switch tabs (candidate side) |
+| `Alt+N` | New analysis (candidate side) |
 | `Alt+D` | Toggle dark mode |
 | `Ctrl+Enter` | Submit form |
-| `Escape` | Clear results |

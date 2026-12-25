@@ -1,6 +1,5 @@
 import { memo, useRef, useCallback } from "react";
 import { analysisHeaders, apiFetch } from "./api";
-import { useUserRole } from "./UserRoleContext";
 import ScoreCard from "./ScoreCard";
 import Summary from "./Summary";
 import SkillTable from "./SkillTable";
@@ -13,9 +12,6 @@ import Papa from "papaparse";
 import "./cssFile/Results.css";
 
 const Results = memo(function Results({ report }) {
-    const { userRole } = useUserRole();
-    const isCandidate = userRole === "candidate";
-    const isRecruiter = userRole === "recruiter";
     const ml_insights = report.ml_insights || {};
     const git_insights = report.github_insights || {};
     const maxLang = git_insights?.top_languages?.[0]?.bytes || 1;
@@ -104,7 +100,6 @@ const Results = memo(function Results({ report }) {
             Status: s.status,
             "In Resume": s.in_resume ? "Yes" : "No",
             "On GitHub": s.in_github ? "Yes" : "No",
-            "Evidence Strength": s.evidence_strength != null ? `${Math.round(s.evidence_strength)}%` : s.probability != null ? `${Math.round(s.probability * 100)}%` : "N/A",
             Category: s.category || "required",
         }));
 
@@ -117,7 +112,6 @@ const Results = memo(function Results({ report }) {
             csv += Papa.unparse([{
                 "Match Score": `${es.match_score?.toFixed(1)}%`,
                 "Match Label": es.match_label || "",
-                "Confidence": `${es.confidence_score?.toFixed(1)}%`,
                 "Resume Skills": es.total_resume_skills,
                 "GitHub Skills": es.total_github_skills,
                 "Missing Critical": es.missing_critical_skills,
@@ -136,28 +130,6 @@ const Results = memo(function Results({ report }) {
                 "Estimated Time": r.estimated_time || "",
                 "Resource Hint": r.resource_hint || "",
             })), { escapeFormulae: true });
-        }
-
-        // AI Credibility section
-        const cred = report.ai_skill_credibility;
-        if (cred) {
-            csv += "\n\n--- Skill Credibility ---\n";
-            csv += Papa.unparse([{
-                "Credibility Score": cred.overall_credibility_score != null ? `${cred.overall_credibility_score}/10` : "N/A",
-                "Verified Skills": (cred.verified_skills || []).join("; "),
-                "Questionable Skills": (cred.questionable_skills || []).join("; "),
-            }], { escapeFormulae: true });
-        }
-
-        // Culture Fit section
-        const culture = report.ai_culture_fit;
-        if (culture) {
-            csv += "\n\n--- Culture & Soft Skills ---\n";
-            csv += Papa.unparse([{
-                "Soft Skills": (culture.soft_skills || []).join("; "),
-                "Communication Score": culture.communication_score != null ? `${culture.communication_score}/10` : "N/A",
-                "Team Fit": culture.team_fit_notes || "",
-            }], { escapeFormulae: true });
         }
 
         const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -310,162 +282,8 @@ const Results = memo(function Results({ report }) {
                     </div>
                 )}
 
-                {/* AI Candidate Summary (recruiter-facing) */}
-                {isRecruiter && report.ai_candidate_summary && (
-                    <div className="ai-candidate-summary-section">
-                        <h3>AI Candidate Assessment</h3>
-                        <div className="ai-summary-container">
-                            {report.ai_candidate_summary.headline && (
-                                <p className="ai-headline">{report.ai_candidate_summary.headline}</p>
-                            )}
-                            {report.ai_candidate_summary.executive_summary && (
-                                <p className="ai-exec-summary">{report.ai_candidate_summary.executive_summary}</p>
-                            )}
-                            {report.ai_candidate_summary.hiring_recommendation && (
-                                <div className={`hiring-recommendation rec-${report.ai_candidate_summary.hiring_recommendation.toLowerCase().replace(/\s+/g, '-')}`}>
-                                    Recommendation: <strong>{report.ai_candidate_summary.hiring_recommendation}</strong>
-                                </div>
-                            )}
-                            {report.ai_candidate_summary.top_strengths?.length > 0 && (
-                                <div className="ai-strengths-list">
-                                    <h4>Top Strengths</h4>
-                                    <ul>{report.ai_candidate_summary.top_strengths.map((s, i) => <li key={i}>{s}</li>)}</ul>
-                                </div>
-                            )}
-                            {report.ai_candidate_summary.risk_factors?.length > 0 && (
-                                <div className="ai-risks-list">
-                                    <h4>Risk Factors</h4>
-                                    <ul>{report.ai_candidate_summary.risk_factors.map((r, i) => <li key={i}>{r}</li>)}</ul>
-                                </div>
-                            )}
-                            {report.ai_candidate_summary.salary_positioning && (
-                                <p className="salary-note"><strong>Level:</strong> {report.ai_candidate_summary.salary_positioning}</p>
-                            )}
-                        </div>
-                    </div>
-                )}
-
-                {/* AI Skill Credibility Assessment (recruiter-facing) */}
-                {isRecruiter && report.ai_skill_credibility && (
-                    <div className="ai-credibility-section">
-                        <h3>Skill Credibility Assessment</h3>
-                        <div className="credibility-container">
-                            {report.ai_skill_credibility.overall_credibility_score != null && (
-                                <div className="credibility-score-badge">
-                                    Credibility Score: <strong>{report.ai_skill_credibility.overall_credibility_score}/10</strong>
-                                </div>
-                            )}
-                            {report.ai_skill_credibility.assessment && (
-                                <p className="ai-exec-summary">{report.ai_skill_credibility.assessment}</p>
-                            )}
-                            {report.ai_skill_credibility.verified_skills?.length > 0 && (
-                                <div className="credibility-group">
-                                    <h4>Verified Claims</h4>
-                                    <div className="credibility-tags verified">
-                                        {report.ai_skill_credibility.verified_skills.map((s, i) => (
-                                            <span key={i} className="cred-tag cred-verified">{s}</span>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                            {report.ai_skill_credibility.questionable_skills?.length > 0 && (
-                                <div className="credibility-group">
-                                    <h4>Needs Verification</h4>
-                                    <div className="credibility-tags questionable">
-                                        {report.ai_skill_credibility.questionable_skills.map((s, i) => (
-                                            <span key={i} className="cred-tag cred-questionable">{s}</span>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                            {report.ai_skill_credibility.recommendations?.length > 0 && (
-                                <div className="ai-tips">
-                                    <h4>Verification Recommendations</h4>
-                                    <ul>
-                                        {report.ai_skill_credibility.recommendations.map((r, i) => (
-                                            <li key={i}>{r}</li>
-                                        ))}
-                                    </ul>
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                )}
-
-                {/* AI Role-Fit Narrative (recruiter-facing) */}
-                {isRecruiter && report.ai_role_fit_narrative && (
-                    <div className="ai-rolefit-section">
-                        <h3>Role-Fit Analysis</h3>
-                        <div className="rolefit-container">
-                            {report.ai_role_fit_narrative.fit_score != null && (
-                                <div className={`rolefit-score-badge ${report.ai_role_fit_narrative.fit_score >= 7 ? 'fit-strong' : report.ai_role_fit_narrative.fit_score >= 5 ? 'fit-moderate' : 'fit-weak'}`}>
-                                    Role Fit: <strong>{report.ai_role_fit_narrative.fit_score}/10</strong>
-                                </div>
-                            )}
-                            {report.ai_role_fit_narrative.narrative && (
-                                <p className="ai-exec-summary">{report.ai_role_fit_narrative.narrative}</p>
-                            )}
-                            {report.ai_role_fit_narrative.standout_qualities?.length > 0 && (
-                                <div className="rolefit-qualities">
-                                    <h4>Standout Qualities</h4>
-                                    <ul>
-                                        {report.ai_role_fit_narrative.standout_qualities.map((q, i) => (
-                                            <li key={i}>{q}</li>
-                                        ))}
-                                    </ul>
-                                </div>
-                            )}
-                            {report.ai_role_fit_narrative.growth_areas?.length > 0 && (
-                                <div className="rolefit-growth">
-                                    <h4>Growth Areas</h4>
-                                    <ul>
-                                        {report.ai_role_fit_narrative.growth_areas.map((g, i) => (
-                                            <li key={i}>{g}</li>
-                                        ))}
-                                    </ul>
-                                </div>
-                            )}
-                            {report.ai_role_fit_narrative.onboarding_estimate && (
-                                <p className="onboarding-note">
-                                    <strong>Estimated Onboarding:</strong> {report.ai_role_fit_narrative.onboarding_estimate}
-                                </p>
-                            )}
-                        </div>
-                    </div>
-                )}
-
-                {/* AI Culture Fit & Soft Skills (recruiter-facing) */}
-                {isRecruiter && report.ai_culture_fit && (
-                    <div className="ai-culture-section">
-                        <h3>Culture & Soft Skills</h3>
-                        <div className="culture-container">
-                            {report.ai_culture_fit.soft_skills?.length > 0 && (
-                                <div className="soft-skills-tags">
-                                    {report.ai_culture_fit.soft_skills.map((s, i) => (
-                                        <span key={i} className="soft-skill-tag">{s}</span>
-                                    ))}
-                                </div>
-                            )}
-                            {report.ai_culture_fit.communication_score && (
-                                <div className="comm-score">
-                                    Communication Score: <strong>{report.ai_culture_fit.communication_score}/10</strong>
-                                </div>
-                            )}
-                            {report.ai_culture_fit.leadership_indicators?.length > 0 && (
-                                <div className="leadership-list">
-                                    <h4>Leadership Indicators</h4>
-                                    <ul>{report.ai_culture_fit.leadership_indicators.map((l, i) => <li key={i}>{l}</li>)}</ul>
-                                </div>
-                            )}
-                            {report.ai_culture_fit.team_fit_notes && (
-                                <p className="team-fit"><strong>Team Fit:</strong> {report.ai_culture_fit.team_fit_notes}</p>
-                            )}
-                        </div>
-                    </div>
-                )}
-
                 {/* AI Resume Coach (candidate-facing) */}
-                {isCandidate && report.ai_feedback && (
+                {report.ai_feedback && (
                     <div className="ai-feedback-section">
                         <h3>AI Resume Coach</h3>
                         <div className="ai-feedback-container">
@@ -507,7 +325,7 @@ const Results = memo(function Results({ report }) {
                 )}
 
                 {/* AI Interview Prep (candidate-facing only) */}
-                {isCandidate && report.ai_interview_questions?.length > 0 && (
+                {report.ai_interview_questions?.length > 0 && (
                     <div className="ai-interview-section">
                         <h3>AI Interview Prep</h3>
                         <div className="interview-questions">
@@ -528,7 +346,7 @@ const Results = memo(function Results({ report }) {
                 )}
 
                 {/* AI Learning Path (candidate-facing) */}
-                {isCandidate && report.ai_learning_path?.length > 0 && (
+                {report.ai_learning_path?.length > 0 && (
                     <div className="ai-learning-section">
                         <h3>AI Learning Path</h3>
                         <div className="learning-path-timeline">

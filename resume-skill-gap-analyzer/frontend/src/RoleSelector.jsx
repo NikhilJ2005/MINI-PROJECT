@@ -1,81 +1,76 @@
 import { useState } from "react";
-import { getRecruiterToken } from "./session";
-import RecruiterLogin from "./RecruiterLogin";
+import { apiJson } from "./api";
+import { getWorkspaceToken, saveWorkspaceToken } from "./session";
 import { useUserRole } from "./UserRoleContext";
 import "./cssFile/RoleSelector.css";
 
 function RoleSelector() {
-  const { setUserRole } = useUserRole();
-  const [signingIn, setSigningIn] = useState(false);
+  const { setUserRole, notice } = useUserRole();
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState("");
 
-  const chooseRecruiter = () => {
-    if (getRecruiterToken()) setUserRole("recruiter");
-    else setSigningIn(true);
+  const startRecruiter = async () => {
+    if (getWorkspaceToken()) return setUserRole("recruiter");
+    setStarting(true);
+    setError("");
+    try {
+      saveWorkspaceToken((await apiJson("/demo/recruiter", { method: "POST" })).token);
+      setUserRole("recruiter");
+    } catch (err) {
+      setError(err.message);
+      setStarting(false);
+    }
   };
 
   return (
     <div className="role-selector-page">
       <div className="role-selector-overlay"></div>
-      <div className="role-selector-content">
+      <main className="role-selector-content">
         <div className="role-selector-brand">
           <span className="role-brand-icon">{"\u25C6"}</span>
           <span className="role-brand-name">SkillSync</span>
         </div>
-        <h1 className="role-selector-title">Welcome to SkillSync</h1>
+        <h1 className="role-selector-title">See who fits the job, and why</h1>
         <p className="role-selector-subtitle">
-          AI-Powered Recruiting Platform &mdash; Choose how you'd like to use SkillSync
+          Try it with one click. No email or password needed.
         </p>
+        {(error || notice) && <div className="error-message" role="alert">{error || notice}</div>}
 
-        {signingIn ? <RecruiterLogin onBack={() => setSigningIn(false)} /> : <div className="role-cards">
-          <button
-            className="role-card role-card-candidate"
-            onClick={() => setUserRole("candidate")}
-          >
-            <div className="role-card-icon">
-              <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                <circle cx="12" cy="7" r="4" />
-              </svg>
-            </div>
-            <h2 className="role-card-title">I'm a Candidate</h2>
+        <div className="role-cards">
+          <button className="role-card role-card-recruiter" onClick={startRecruiter} disabled={starting}>
+            <h2 className="role-card-title">I'm hiring</h2>
             <p className="role-card-desc">
-              Analyze your resume, get AI coaching, interview prep, and personalized learning paths
+              Got 50 resumes for one job? Find out who to interview first.
             </p>
             <ul className="role-card-features">
-              <li>Resume Analysis & Scoring</li>
-              <li>AI Interview Prep</li>
-              <li>AI Resume Coach</li>
-              <li>Personalized Learning Path</li>
+              <li>Paste a job description and add resumes</li>
+              <li>See the resume line behind every skill</li>
+              <li>Shortlist people and download to Excel</li>
             </ul>
-            <span className="role-card-cta">Continue as Candidate</span>
+            <span className="role-card-cta">
+              {starting ? "Opening..." : "Continue as Demo Recruiter"}
+            </span>
           </button>
 
-          <button
-            className="role-card role-card-recruiter"
-            onClick={chooseRecruiter}
-          >
-            <div className="role-card-icon">
-              <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-            </div>
-            <h2 className="role-card-title">I'm a Recruiter</h2>
+          <button className="role-card role-card-candidate" onClick={() => setUserRole("candidate")}>
+            <h2 className="role-card-title">I'm applying</h2>
             <p className="role-card-desc">
-              Evaluate candidates, batch analyze resumes, rank talent, and get hiring insights
+              Check your resume against a role before you send it.
             </p>
             <ul className="role-card-features">
-              <li>Batch Resume Analysis</li>
-              <li>Candidate Rankings & Comparison</li>
-              <li>Credibility & Culture Assessment</li>
-              <li>Role-Fit Narrative & Hiring Recommendations</li>
+              <li>See which skills are missing</li>
+              <li>Get tips to improve your resume</li>
+              <li>Practise likely interview questions</li>
             </ul>
-            <span className="role-card-cta">Continue as Recruiter</span>
+            <span className="role-card-cta">Continue as Demo Candidate</span>
           </button>
-        </div>}
-      </div>
+        </div>
+
+        <p className="role-selector-privacy">
+          This is a demo. What you upload is visible only in this browser and is deleted after 7 days.
+          Only upload resumes you have permission to use.
+        </p>
+      </main>
     </div>
   );
 }

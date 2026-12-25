@@ -3,10 +3,8 @@ import "./cssFile/JDParser.css";
 
 import { apiJson } from "./api";
 import { saveMyRole } from "./session";
-import { useUserRole } from "./UserRoleContext";
 
 function JDParser() {
-  const { userRole } = useUserRole();
   const [description, setDescription] = useState("");
   const [roleName, setRoleName] = useState("");
   const [result, setResult] = useState(null);
@@ -25,7 +23,7 @@ function JDParser() {
       const parsed = await apiJson("/parse-job-description", {
         json: { description, role_name: roleName },
       });
-      const savedHere = userRole === "candidate" && parsed.required_skills.length > 0;
+      const savedHere = parsed.required_skills.length > 0;
       if (savedHere) {
         saveMyRole(parsed.role_name, {
           required_skills: parsed.required_skills,
@@ -80,10 +78,10 @@ function JDParser() {
         <div className="jd-results">
           <h3>{result.role_name}</h3>
           <p className="skills-found">{result.total_skills_found} skills extracted</p>
-          {(result.added_to_roles || result.saved_here) && (
-            <p className="added-notice">{result.saved_here
-              ? "Saved in this browser. Pick it as your target role on the Analyze tab."
-              : "This role has been added and is now available for analysis!"}</p>
+          {result.saved_here && (
+            <p className="added-notice">
+              Saved in this browser. Pick it as your target role under &ldquo;Check my resume&rdquo;.
+            </p>
           )}
 
           <div className="skills-columns">

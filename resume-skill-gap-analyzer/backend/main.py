@@ -132,10 +132,7 @@ state = AppState()
 def delete_old_data() -> None:
     """Keep the promise that uploads are deleted after a week."""
     expired = state.jobs.delete_expired()
-    old = 0
-    if not state.auth.login_enabled:
-        # With recruiter sign-in off, nobody can open these saved analyses.
-        old = state.db.delete_candidates_before(time.time() - WORKSPACE_DAYS * 86400)
+    old = state.db.delete_candidates_before(time.time() - WORKSPACE_DAYS * 86400)
     if expired or old:
         logger.info(f"[Cleanup] Deleted {expired} expired workspaces and {old} old analyses")
 
@@ -764,13 +761,12 @@ async def app_info():
             "Skill gap analysis against target job roles",
             "Job matching with ML-based scoring",
             "GitHub profile analysis for demonstrated skills",
-            "Batch multi-resume upload with candidate ranking",
+            "Jobs with ranked applicants and the resume line behind each skill",
             "LLM-powered AI feedback and interview questions",
             "AI-generated learning paths for skill improvement",
             "Candidate database with SQLite persistence",
-            "Side-by-side candidate comparison",
             "Job description parsing for custom roles",
-            "Dashboard analytics and reporting",
+            "Private demo workspaces, deleted after 7 days",
         ],
         "endpoints": [
             {"path": "/api/info",        "method": "GET",  "description": "App metadata (this endpoint)"},
@@ -781,7 +777,8 @@ async def app_info():
             {"path": "/skills-master",   "method": "GET",  "description": "Full skills taxonomy"},
             {"path": "/analyze",         "method": "POST", "description": "Analyze a single resume (file upload)"},
             {"path": "/analyze-text",    "method": "POST", "description": "Analyze a single resume (raw text)"},
-            {"path": "/analyze-batch",   "method": "POST", "description": "Batch analyze multiple resumes"},
+            {"path": "/demo/recruiter",  "method": "POST", "description": "Open a private demo workspace"},
+            {"path": "/jobs",            "method": "GET",  "description": "Jobs in your workspace"},
             {"path": "/parse-job-description", "method": "POST", "description": "Extract skills from a job description"},
             {"path": "/candidates",      "method": "GET",  "description": "List all stored candidates"},
             {"path": "/compare",         "method": "POST", "description": "Side-by-side candidate comparison"},

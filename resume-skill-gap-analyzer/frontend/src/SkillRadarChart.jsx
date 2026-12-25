@@ -15,7 +15,6 @@ function SkillRadarChart({ report }) {
     skill: skill.skill.length > 12 ? skill.skill.slice(0, 12) + "…" : skill.skill,
     resume: skill.in_resume ? 100 : 0,
     github: skill.in_github ? 100 : 0,
-    confidence: skill.evidence_strength != null ? Math.round(skill.evidence_strength) : skill.probability != null ? Math.round(skill.probability * 100) : 0,
   }));
 
   return (
@@ -42,13 +41,6 @@ function SkillRadarChart({ report }) {
             stroke="#06b6d4"
             fill="#06b6d4"
             fillOpacity={0.25}
-          />
-          <Radar
-            name="ML Confidence"
-            dataKey="confidence"
-            stroke="#8b5cf6"
-            fill="#8b5cf6"
-            fillOpacity={0.15}
           />
           <Legend />
         </RadarChart>
