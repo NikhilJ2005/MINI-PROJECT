@@ -1,5 +1,7 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import "./cssFile/ResumeUpload.css";
+
+const VALID_EXTENSIONS = [".pdf", ".txt", ".docx"];
 
 function formatFileSize(bytes) {
   if (bytes < 1024) return bytes + " B";
@@ -14,15 +16,13 @@ function ResumeUpload({onFileSelect}) {
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef(null);
 
-  const validTypes = ["application/pdf", "text/plain", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
-  const validExtensions = [".pdf", ".txt", ".docx"];
-
-  const handleFile = (file) => {
+  const handleFile = useCallback((file) => {
     if (!file) return;
     const dotIdx = file.name.lastIndexOf(".");
     const ext = dotIdx >= 0 ? file.name.toLowerCase().slice(dotIdx) : "";
 
-    if (validTypes.includes(file.type) && validExtensions.includes(ext)) {
+    // Go by extension: browsers often report no type for .docx files.
+    if (VALID_EXTENSIONS.includes(ext)) {
       setFileName(file.name);
       setFileSize(file.size);
       setError("");
@@ -33,7 +33,7 @@ function ResumeUpload({onFileSelect}) {
       setError("Only PDF, DOCX, or TXT files are allowed.");
       onFileSelect(null);
     }
-  };
+  }, [onFileSelect]);
 
   const removeFile = (e) => {
     e.stopPropagation();
@@ -86,7 +86,7 @@ function ResumeUpload({onFileSelect}) {
     };
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, []);
+  }, [handleFile]);
 
   const fileIcon = fileName.endsWith(".pdf") ? "\uD83D\uDCC4" : "\uD83D\uDCDD";
 

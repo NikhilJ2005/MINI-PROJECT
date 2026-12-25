@@ -24,7 +24,14 @@ function RankingTable({ rankings }) {
           {rankings.map((r, i) => (
             <tr key={r.candidate_id || i} className={i === 0 ? "top-rank" : ""}>
               <td className="rank-cell">#{r.rank || i + 1}</td>
-              <td className="name-cell">{r.name || r.filename || "Unknown"}</td>
+              <td className="name-cell">
+                {r.name || r.filename || "Unknown"}
+                {r.score_basis === "resume_only" && (
+                  <span className="resume-only-tag" title="GitHub could not be checked, so this score is not comparable with the others">
+                    resume only
+                  </span>
+                )}
+              </td>
               <td>
                 <span className={`score-badge ${getScoreClass(r.composite_score ?? r.match_score)}`}>
                   {Math.round(r.composite_score ?? r.match_score)}%

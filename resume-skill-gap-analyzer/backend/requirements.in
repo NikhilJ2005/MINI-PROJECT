@@ -1,0 +1,23 @@
+# Direct dependencies. After editing, regenerate requirements.txt with:
+#   uv pip compile --python-version 3.11 requirements.in -o requirements.txt
+#
+# scikit-learn must match the version that saved models_saved/*.pkl.
+fastapi
+uvicorn
+python-multipart
+pydantic
+scikit-learn==1.8.0
+pandas
+numpy
+spacy
+httpx
+requests
+python-dotenv
+PyMuPDF
+joblib
+loguru
+python-docx
+groq
+slowapi
+datasets
+pytest

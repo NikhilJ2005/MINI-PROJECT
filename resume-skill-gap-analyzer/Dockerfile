@@ -2,7 +2,7 @@
 FROM node:20-alpine AS frontend-build
 WORKDIR /app
 COPY frontend/package*.json ./
-RUN npm install
+RUN npm ci
 COPY frontend/ .
 # Ensure production build uses empty base URL (same-origin API calls)
 ENV VITE_API_BASE_URL=""
@@ -34,7 +34,7 @@ COPY --from=frontend-build /app/dist ./static
 # Non-root user for security
 RUN addgroup --system --gid 1001 appgroup && \
     adduser --system --uid 1001 --ingroup appgroup appuser && \
-    chown -R appuser:appgroup /app
+    mkdir -p /data && chown -R appuser:appgroup /app /data
 USER appuser
 
 EXPOSE 8000

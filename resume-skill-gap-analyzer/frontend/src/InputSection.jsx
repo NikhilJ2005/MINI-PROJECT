@@ -3,14 +3,16 @@ import ResumeUpload from "./ResumeUpload";
 import GithubUpload from "./GithubUpload";
 import Role from "./Role";
 import { useState, useEffect, useRef } from "react";
+import { apiJson } from "./api";
+import { getMyRoles, rememberAnalysis } from "./session";
+import { useUserRole } from "./UserRoleContext";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
 function InputSection({onError,onAnalyze,obtainedReport}) {
     const [resumeFile, setResumeFile] = useState(null);
     const [gitHubUserName, setGitHubUserName] = useState("");
     const [targetRole, setTargetRole] = useState("");
     const [loading, setLoading] = useState(false);
-    const [error, setError] = useState("");
+    const { userRole } = useUserRole();
     const formRef = useRef(null);
 
     // Ctrl+Enter shortcut to submit
@@ -27,41 +29,31 @@ function InputSection({onError,onAnalyze,obtainedReport}) {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        setError("");
+        if (loading) return;
+        onError("");
         if (!resumeFile) {
-            const msg = "Please upload a resume file (.pdf or .txt).";
-            setError(msg);
-            onError(msg);
+            onError("Please upload a resume file (.pdf, .docx or .txt).");
             return;
         }
         // GitHub username is optional — backend can auto-detect from resume
         if (!targetRole) {
-            const msg = "Please select a target role.";
-            setError(msg);
-            onError(msg);
+            onError("Please select a target role.");
             return;
         }
         const formData = new FormData();
         formData.append("resume_file", resumeFile);
         formData.append("github_username", gitHubUserName);
         formData.append("target_role", targetRole);
+        const customRole = userRole === "candidate" && getMyRoles()[targetRole];
+        if (customRole) formData.append("custom_role", JSON.stringify(customRole));
         setLoading(true);
         onAnalyze(true);
         try {
-            const response = await fetch(`${API_BASE_URL}/analyze`, {
-                method: "POST",
-                body: formData,
-            });
-            if (!response.ok) {
-                const errorData = await response.json();
-                throw new Error(errorData.detail || "Server Error");
-            }
-            const report = await response.json();
+            const report = await apiJson("/analyze", { method: "POST", body: formData });
+            if (userRole === "candidate") rememberAnalysis(report, resumeFile.name);
             obtainedReport(report);
-            console.log(report);
         } catch (err) {
-            setError("Analysis Failed: " + err.message);
-            console.error(err);
+            onError("Analysis failed: " + err.message);
         } finally {
             setLoading(false);
             onAnalyze(false);
@@ -82,7 +74,7 @@ function InputSection({onError,onAnalyze,obtainedReport}) {
             <Role onTargetSet={setTargetRole}/>
           </div>
 
-            <button type="submit" className="submit-btn">
+            <button type="submit" className="submit-btn" disabled={loading}>
                 {loading ? "Analyzing..." : "Analyze Skill Gaps"}
             </button>
         </form>

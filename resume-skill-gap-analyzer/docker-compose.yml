@@ -8,9 +8,12 @@ services:
     ports:
       - "8000:8000"
     env_file:
-      - backend/.env
+      - path: backend/.env
+        required: false
+    environment:
+      DATA_DIR: /data
     volumes:
-      - ./backend/data:/app/data
+      - app-data:/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -37,3 +40,6 @@ services:
       resources:
         limits:
           memory: 256M
+
+volumes:
+  app-data:

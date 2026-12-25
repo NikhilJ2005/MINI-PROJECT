@@ -91,7 +91,7 @@ All AI features gracefully degrade if no API key is set (the app works without A
 | **Batch Executive Report** | Pool quality assessment, common gaps, hiring strategy advice across all candidates | "When you upload 50 resumes, AI summarizes the entire talent pool" |
 
 **Technical highlights to mention:**
-- Model fallback chain: Llama 4 Scout → Llama 3.3 → Llama 3.1 (automatic retry on failure)
+- Model fallback chain: gpt-oss-120b → gpt-oss-20b (automatic retry on failure)
 - In-memory LRU cache (100 entries, 1-hour TTL) to avoid duplicate API calls
 - JSON schema validation on all LLM responses
 - Temperature tuning per task (0.1 for precise extraction, 0.5 for creative narratives)

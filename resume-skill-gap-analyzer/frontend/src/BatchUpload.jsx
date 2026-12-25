@@ -8,13 +8,31 @@ import Papa from "papaparse";
 import { showToast } from "./Toast";
 import "./cssFile/BatchUpload.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+import { apiJson } from "./api";
+
+const validExtensions = [".pdf", ".txt", ".docx"];
+const codeExtensions = [".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".rs", ".cpp", ".c", ".rb", ".php", ".kt", ".swift"];
 
 function formatFileSize(bytes) {
   if (bytes < 1024) return bytes + " B";
   if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KB";
   return (bytes / 1048576).toFixed(1) + " MB";
 }
+
+const validateFiles = (fileList) => {
+  const valid = [];
+  const invalid = [];
+  for (const f of fileList) {
+    const dotIdx = f.name.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? f.name.toLowerCase().slice(dotIdx) : "";
+    if (validExtensions.includes(ext)) {
+      valid.push(f);
+    } else {
+      invalid.push(f.name);
+    }
+  }
+  return { valid, invalid };
+};
 
 function BatchUpload() {
   const { userRole } = useUserRole();
@@ -28,24 +46,6 @@ function BatchUpload() {
   const [isCodeDragging, setIsCodeDragging] = useState(false);
   const fileInputRef = useRef(null);
   const codeFileInputRef = useRef(null);
-
-  const validExtensions = [".pdf", ".txt", ".docx"];
-  const codeExtensions = [".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".rs", ".cpp", ".c", ".rb", ".php", ".kt", ".swift"];
-
-  const validateFiles = (fileList) => {
-    const valid = [];
-    const invalid = [];
-    for (const f of fileList) {
-      const dotIdx = f.name.lastIndexOf(".");
-      const ext = dotIdx >= 0 ? f.name.toLowerCase().slice(dotIdx) : "";
-      if (validExtensions.includes(ext)) {
-        valid.push(f);
-      } else {
-        invalid.push(f.name);
-      }
-    }
-    return { valid, invalid };
-  };
 
   // Add new files WITHOUT overwriting existing ones
   const addFiles = useCallback((newFileList) => {
@@ -173,15 +173,7 @@ function BatchUpload() {
     codeFiles.forEach((f) => formData.append("code_files", f));
 
     try {
-      const res = await fetch(`${API_BASE_URL}/analyze-batch`, {
-        method: "POST",
-        body: formData,
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.detail || "Batch analysis failed");
-      }
-      setResult(await res.json());
+      setResult(await apiJson("/analyze-batch", { method: "POST", body: formData }));
       showToast(`Batch analysis complete!`, "success");
     } catch (err) {
       setError(err.message);
@@ -367,7 +359,7 @@ function BatchUpload() {
                 "Missing Skills": r.missing_count || 0,
                 "Missing Skills List": (r.missing_required || []).join("; "),
               }));
-              const csv = Papa.unparse(csvData);
+              const csv = Papa.unparse(csvData, { escapeFormulae: true });
               const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
               const url = URL.createObjectURL(blob);
               const link = document.createElement("a");

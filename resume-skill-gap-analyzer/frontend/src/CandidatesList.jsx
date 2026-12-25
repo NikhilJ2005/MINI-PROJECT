@@ -5,7 +5,7 @@ import Papa from "papaparse";
 import { showToast } from "./Toast";
 import "./cssFile/CandidatesList.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+import { apiFetch, apiJson } from "./api";
 
 function CandidatesList() {
   const { userRole } = useUserRole();
@@ -21,9 +21,7 @@ function CandidatesList() {
 
   const fetchCandidates = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/candidates?limit=100`);
-      if (!res.ok) throw new Error("Failed to load candidates");
-      const data = await res.json();
+      const data = await apiJson("/candidates?limit=500");
       setCandidates(data.candidates);
       setTotal(data.total);
     } catch (err) {
@@ -38,9 +36,7 @@ function CandidatesList() {
   const viewCandidate = async (id) => {
     setSelected(id);
     try {
-      const res = await fetch(`${API_BASE_URL}/candidates/${id}`);
-      if (!res.ok) throw new Error("Failed to load candidate");
-      setDetail(await res.json());
+      setDetail(await apiJson(`/candidates/${id}`));
     } catch (err) {
       setError(err.message);
     }
@@ -49,8 +45,7 @@ function CandidatesList() {
   const deleteCandidate = async (id) => {
     if (!confirm("Delete this candidate?")) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/candidates/${id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error("Delete failed");
+      await apiFetch(`/candidates/${id}`, { method: "DELETE" });
       setCandidates((prev) => prev.filter((c) => c.id !== id));
       setTotal((prev) => prev - 1);
       if (selected === id) { setSelected(null); setDetail(null); }
@@ -95,7 +90,7 @@ function CandidatesList() {
       Email: c.email || "",
       GitHub: c.github_username || "",
     }));
-    const csv = Papa.unparse(csvData);
+    const csv = Papa.unparse(csvData, { escapeFormulae: true });
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

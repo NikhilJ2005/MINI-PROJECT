@@ -7,7 +7,7 @@ import Papa from "papaparse";
 import { showToast } from "./Toast";
 import "./cssFile/RankingsView.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+import { apiJson } from "./api";
 
 function RankingsView() {
   const { userRole } = useUserRole();
@@ -21,10 +21,7 @@ function RankingsView() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(`${API_BASE_URL}/rankings/${encodeURIComponent(role)}`);
-      if (!res.ok) throw new Error("Failed to load rankings");
-      const data = await res.json();
-      setRankings(data.rankings);
+      setRankings((await apiJson(`/rankings/${encodeURIComponent(role)}`)).rankings);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -48,7 +45,7 @@ function RankingsView() {
       "GitHub Skills": r.github_skills_count || 0,
       Missing: r.missing_count || 0,
     }));
-    const csv = Papa.unparse(csvData);
+    const csv = Papa.unparse(csvData, { escapeFormulae: true });
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -97,6 +94,7 @@ function RankingsView() {
             candidate_id: r.candidate_id,
             name: r.name,
             match_score: r.match_score,
+            score_basis: r.score_basis,
             composite_score: r.composite_score,
             confidence: r.confidence,
             resume_skills_count: r.resume_skills_count || 0,

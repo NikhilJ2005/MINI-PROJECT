@@ -1,6 +1,6 @@
 # Resume Skill Gap Analyzer
 
-An AI-powered recruiting platform that analyzes resumes and GitHub profiles to identify skill gaps for target job roles. Features ML-based skill prediction, Groq LLM integration (Llama 4 Scout), and a modern React dashboard.
+An AI-powered recruiting platform that analyzes resumes and GitHub profiles to identify skill gaps for target job roles. Features ML-based skill prediction, Groq LLM integration, and a modern React dashboard.
 
 ---
 
@@ -11,7 +11,7 @@ An AI-powered recruiting platform that analyzes resumes and GitHub profiles to i
 - **300+ Skills Database**: Comprehensive skills master with alias/synonym resolution (JS→JavaScript, k8s→Kubernetes)
 - **20 Job Roles**: From Data Scientist to Blockchain Developer
 - **ML Skill Prediction**: Logistic Regression + Decision Tree ensemble with cross-validation
-- **Groq LLM Integration** (optional): Llama 4 Scout for AI-enhanced skill extraction, resume coaching, interview prep, and learning paths
+- **Groq LLM Integration** (optional): AI-enhanced skill extraction, resume coaching, interview prep, and learning paths
 - **Batch Analysis**: Upload multiple resumes, rank candidates automatically
 - **Candidate Comparison**: Side-by-side radar chart comparison
 - **PDF/CSV Export**: Download analysis reports
@@ -46,7 +46,7 @@ An AI-powered recruiting platform that analyzes resumes and GitHub profiles to i
 │  └──────────────────────────┬───────────────────────────────────┘    │
 │                              │                                       │
 │  ┌──────────────────────────▼───────────────────────────────────┐    │
-│  │     Groq LLM (Optional) — Llama 4 Scout via Groq Cloud      │    │
+│  │     Groq LLM (Optional) — gpt-oss via Groq Cloud            │    │
 │  │  AI Skill Extraction│Resume Coach│Interview Prep│Learn Path  │    │
 │  └──────────────────────────┬───────────────────────────────────┘    │
 │                              ▼                                       │
@@ -67,20 +67,10 @@ An AI-powered recruiting platform that analyzes resumes and GitHub profiles to i
 
 ### Option A: Railway (Recommended for Hosting — $5/mo)
 
-1. Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub Repo**
-2. Connect your GitHub repo
-
-**Deploy Backend:**
-- Click **Add Service** → **GitHub Repo** → set **Root Directory** to `resume-skill-gap-analyzer/backend`
-- Railway auto-detects Python via `nixpacks.toml` (installs deps + spaCy model)
-- Add environment variables: `GITHUB_TOKEN`, `GROQ_API_KEY` (both optional)
-- Deploy — note the public URL (e.g., `https://resume-analyzer-api-production.up.railway.app`)
-
-**Deploy Frontend:**
-- Click **Add Service** → **GitHub Repo** → set **Root Directory** to `resume-skill-gap-analyzer/frontend`
-- Set build command: `npm install && npm run build`, publish dir: `dist`
-- Add env var: `VITE_API_BASE_URL` = your backend URL from above
-- Deploy — your app is live!
+1. Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub Repo** and pick this repo. The root `Dockerfile` builds the frontend and backend into one service.
+2. Under **Variables**, add `RECRUITER_PASSWORD`, `GITHUB_TOKEN` and `GROQ_API_KEY`.
+3. Attach a **volume** mounted at `/data`, and add the variable `RAILWAY_RUN_UID=0` so the app can write to it. Without a volume, every redeploy deletes all candidates.
+   Do not mount it at `/app/data`: that hides the app's own data files and it will not start.
 
 > Railway gives $5 free trial credit (no card needed). The $5/mo Hobby plan provides 8GB RAM and no cold starts.
 
@@ -89,17 +79,13 @@ An AI-powered recruiting platform that analyzes resumes and GitHub profiles to i
 ```bash
 git clone <repo-url>
 cd resume-skill-gap-analyzer
-# Edit backend/.env with your API keys
+cp backend/.env.example backend/.env   # then add your keys
 docker-compose up --build
 ```
 - Backend: http://localhost:8000
 - Frontend: http://localhost:5173
 
-### Option C: Render (Free Tier)
-
-Use the `render.yaml` Blueprint at the repo root for one-click deployment. Note: free tier has 60-90s cold starts after 15 min idle.
-
-### Option D: Manual Setup
+### Option C: Manual Setup
 
 #### 1. Backend (Manual)
 ```bash
@@ -109,7 +95,7 @@ python -m spacy download en_core_web_sm
 
 # Configure environment
 cp .env.example .env
-# Edit .env: add GITHUB_TOKEN and GROQ_API_KEY
+# Edit .env: add RECRUITER_PASSWORD, GITHUB_TOKEN and GROQ_API_KEY
 
 uvicorn main:app --reload --port 8000
 ```
@@ -125,36 +111,45 @@ npm run dev
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `GITHUB_TOKEN` | No | GitHub personal access token (60→5000 req/hr) |
+| `RECRUITER_PASSWORD` | For recruiter features | Password for the recruiter area. Without it, that area stays locked |
+| `GITHUB_TOKEN` | Recommended | GitHub personal access token (60→5000 req/hr) |
 | `GROQ_API_KEY` | No | Groq Cloud API key for LLM features |
-| `CORS_ORIGINS` | No | Comma-separated allowed origins (default: `*`) |
+| `GROQ_MODELS` | No | Groq models to use, best first |
+| `GITHUB_CODE_REVIEW_FILES` | No | GitHub files per analysis for AI code review (default `0`, off) |
+| `DATA_DIR` | No | Database folder. Not needed with a Railway volume |
+| `CORS_ORIGINS` | No | Extra allowed origins, if the frontend is on another domain |
+| `ENABLE_UNSAFE_CODE_RUNNER` | No | Runs submitted code on the server. **Local use only** |
 
 ---
 
 ## API Endpoints
 
-| Method | Path | Rate Limit | Description |
-|--------|------|-----------|-------------|
-| GET | `/` | - | Health check + LLM status |
-| GET | `/job-roles` | - | Available job roles (20+) |
-| GET | `/skills-master` | - | Full skills list (300+) |
-| POST | `/analyze` | 10/min | Analyze resume file upload |
-| POST | `/analyze-text` | - | Analyze raw resume text |
-| POST | `/analyze-batch` | 3/min | Batch multi-resume analysis |
-| GET | `/candidates` | - | List all candidates |
-| GET | `/candidates/{id}` | - | Candidate detail + history |
-| POST | `/compare` | - | Side-by-side comparison |
-| POST | `/parse-job-description` | - | Extract skills from JD |
-| GET | `/rankings/{role}` | - | Ranked candidates for role |
-| GET | `/dashboard` | - | Analytics dashboard |
-| GET | `/model-metrics` | - | ML model performance |
-| GET | `/model-retrain` | 1/hr | Retrain ML models |
+Recruiter endpoints need an `Authorization: Bearer <token>` header from `/login`.
+
+| Method | Path | Access | Description |
+|--------|------|--------|-------------|
+| GET | `/health` | Public | Health check |
+| GET | `/config` | Public | Which features are turned on |
+| POST | `/login` | Public | Recruiter sign-in |
+| GET | `/job-roles`, `/skills-master` | Public | Job roles and skills |
+| POST | `/analyze`, `/analyze-text` | Public | Analyze one resume (file or text) |
+| POST | `/parse-job-description` | Public | Extract skills from a job description |
+| GET | `/analysis/{id}`, `/export/pdf/{id}` | Report owner or recruiter | Full report, or as PDF |
+| POST | `/analyze-batch` | Recruiter | Analyze up to 50 resumes |
+| GET | `/candidates`, `/candidates/{id}` | Recruiter | Candidate list and detail |
+| DELETE | `/candidates/{id}` | Recruiter | Delete a candidate |
+| GET | `/rankings/{role}`, `/dashboard` | Recruiter | Rankings and analytics |
+| POST | `/compare` | Recruiter | Side-by-side comparison |
+| GET | `/export/batch-csv/{id}`, `/export/candidates-csv` | Recruiter | CSV exports |
+| POST | `/model-retrain` | Recruiter | Retrain the ML models |
+
+A report's owner sends the `access_token` they got from `/analyze` as an `X-Analysis-Token` header.
 
 ---
 
 ## Groq LLM Integration
 
-When `GROQ_API_KEY` is set, the app activates AI-powered features using **Llama 4 Scout** (17B params, 460+ tokens/sec):
+When `GROQ_API_KEY` is set, the app activates AI-powered features using `gpt-oss-120b`, falling back to `gpt-oss-20b`:
 
 1. **Smart Skill Extraction**: Detects implied skills regex misses (e.g., "built distributed system" → Kafka, microservices)
 2. **AI Resume Coach**: Personalized improvement tips, bullet point suggestions, ATS keyword recommendations
@@ -169,12 +164,13 @@ All LLM features are **optional** — the app works fully without them.
 
 ### Ensemble Approach
 - **Logistic Regression**: Calibrated confidence scores (0-100%) per skill
-- **Decision Tree** (max depth 4): Interpretable rules + feature importance
-- Both trained on HuggingFace datasets with cross-validation
+- **Decision Tree** (max depth 15): Interpretable rules + feature importance
+- Trained on HuggingFace resume data plus simulated candidates
+- The training labels come from hand-written rules, so the reported accuracy shows how well the models learned those rules, not how well they predict hiring results
 
 ### Skill Gap Scoring
-1. **Match Score**: `(present_required / total_required) × 100`
-2. **Per-Skill Status**: Strong | Claimed Only | Demonstrated Only | Missing
+1. **Match Score**: each required skill earns 1.0 if it is on both the resume and GitHub, or 0.4 if only on the resume. If GitHub cannot be reached, resume skills earn full credit and the report says so
+2. **Per-Skill Status**: Strong | Claimed | Unclaimed (GitHub only) | Missing
 3. **Confidence**: Average ML probability across required skills
 
 ---
@@ -185,16 +181,18 @@ All LLM features are **optional** — the app works fully without them.
 resume-skill-gap-analyzer/
 ├── backend/
 │   ├── main.py                      # FastAPI app with 19 endpoints
-│   ├── requirements.txt             # Python dependencies
+│   ├── requirements.in              # Direct Python dependencies (edit this one)
+│   ├── requirements.txt             # Exact versions, generated from requirements.in
 │   ├── .env                         # API keys (gitignored)
 │   ├── modules/
+│   │   ├── auth.py                  # Recruiter sign-in and report access
 │   │   ├── resume_parser.py         # PDF/DOCX/TXT + skill extraction + aliases
 │   │   ├── github_analyzer.py       # GitHub API deep analysis
 │   │   ├── feature_engineering.py   # ML feature vectors
 │   │   ├── ml_model.py             # LR + DT ensemble
 │   │   ├── skill_gap_analyzer.py   # Gap computation
 │   │   ├── report_generator.py     # Report compilation
-│   │   ├── groq_llm.py            # Groq LLM integration (Llama 4 Scout)
+│   │   ├── groq_llm.py            # Groq LLM integration
 │   │   └── database.py            # SQLite persistence
 │   └── data/
 │       ├── skills_master.json      # 300+ skills across 6 categories
