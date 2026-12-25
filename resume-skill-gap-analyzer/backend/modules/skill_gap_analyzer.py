@@ -9,10 +9,9 @@
 
  Key metrics computed:
    - match_score:   Recruiter-friendly Role Fit Score (0-100).
-                    Strong (resume+GitHub) = 1.0 weight,
-                    Claimed-only (resume only) = 0.4 weight,
-                    Unclaimed (GitHub only) = 0 weight (visible but no credit),
-                    Missing = 0 weight.
+                    The share of required skills that are on the resume.
+                    GitHub never changes it: most work code is private, so a
+                    skill that is not on GitHub is not a warning sign.
    - gap_score:     100 - match_score
    - proof_rate:    Of required skills the candidate claims, % also on GitHub
    - confidence:    ML model's average confidence in the candidate's skills
@@ -74,9 +73,9 @@ class SkillGapAnalyzer:
 
         Business logic for skill status classification:
           - "strong":      Skill found in BOTH resume AND GitHub
-                           → Full credit (1.0) — claimed and demonstrated
+                           → Full credit, and marked as verified
           - "claimed_only": Skill found in resume but NOT on GitHub
-                           → Partial credit (0.4) — claimed, not yet proven
+                           → Full credit — GitHub can add proof, not remove it
           - "unclaimed":   Skill found on GitHub but NOT in resume (required skills only)
                            → Zero credit — not positioned by the candidate for this role
           - "missing":     Skill found in NEITHER source
@@ -84,7 +83,7 @@ class SkillGapAnalyzer:
           For nice-to-have skills, github-only keeps status "demonstrated_only".
 
         Scoring (recruiter-friendly Role Fit):
-          - match_score = 100 * (strong*1.0 + claimed_only*0.4) / total_required
+          - match_score = 100 * (strong + claimed_only) / total_required
           - gap_score   = 100 - match_score
           - proof_rate  = 100 * strong / max(strong + claimed_only, 1)
           - confidence  = average ML probability for present required skills
@@ -97,9 +96,8 @@ class SkillGapAnalyzer:
             ml_predictions:      Dict with lr_predictions, dt_predictions keys.
             probabilities:    List of LR probability scores per skill.
             skill_matrix:        The skill matrix DataFrame from feature engineering.
-            github_checked:      False when GitHub could not be reached. Resume claims
-                                 then get full credit, because nothing could be
-                                 verified and that is not the candidate's fault.
+            github_checked:      False when there was no GitHub profile to check, or it
+                                 could not be reached. Only changes `score_basis`.
 
         Returns:
             A comprehensive analysis dict (see structure below).
@@ -212,26 +210,15 @@ class SkillGapAnalyzer:
 
         # --- Step 5: Calculate overall scores ---
 
-        # Recruiter-friendly Role Fit Score:
-        #   strong      (resume ✅ + github ✅) → full credit   (1.0)
-        #   claimed_only (resume ✅ + github ❌) → partial credit (0.4)
-        #   unclaimed   (resume ❌ + github ✅) → no credit     (0.0)
-        #   missing     (resume ❌ + github ❌) → no credit     (0.0)
-        # The score reflects only what the candidate has positioned
-        # themselves as having; unclaimed GitHub skills do not inflate it.
+        # Match score: required skills on the resume. A skill found only on
+        # GitHub is shown to the recruiter but not counted, because the
+        # candidate did not claim it.
         total_required = len(required_skills)
         strong_count = len(strengths)
         claimed_only_count = len(claims_not_proven)
-
-        claimed_weight = 0.4 if github_checked else 1.0
+        match_score = 0.0
         if total_required > 0:
-            role_fit_score = round(
-                100 * (strong_count * 1.0 + claimed_only_count * claimed_weight) / total_required, 1
-            )
-        else:
-            role_fit_score = 0.0
-
-        match_score = role_fit_score  # match_score is the recruiter-friendly role fit score
+            match_score = round(100 * (strong_count + claimed_only_count) / total_required, 1)
 
         # Gap score: inverse of match score
         gap_score = round(100 - match_score, 1)
@@ -241,9 +228,6 @@ class SkillGapAnalyzer:
         proof_rate = round(
             100 * strong_count / max(strong_count + claimed_only_count, 1), 1
         )
-
-        # present_required counts skills that earn any credit (strong or claimed_only)
-        present_required = strong_count + claimed_only_count
 
         # Confidence score: average ML probability across ALL required skills
         # This gives an unbiased view of how confident the ML model is overall
@@ -264,55 +248,17 @@ class SkillGapAnalyzer:
         nice_to_have_score = round(min(present_nice / total_nice, 1.0) * 100, 1) if total_nice > 0 else 0.0
 
         # --- Step 7: Calculate composite ranking score ---
-        # Weighted formula combining multiple signals:
-        #   45% required skill coverage (most important)
-        #   15% nice-to-have coverage
-        #   15% ML confidence
-        #   10% GitHub evidence bonus (ratio of demonstrated skills)
-        #   10% verification strength (ratio of "strong" skills)
-        #    5% claim penalty (penalize heavy resume-only claims)
-        # Note: unclaimed_required skills (github-only required) do not
-        # contribute to github_bonus since the candidate didn't claim them.
-        github_skill_count = len(strengths)  # only strong (resume+GitHub) skills count
-        total_present = present_required + present_nice
-        github_bonus = min(100.0, (github_skill_count / max(total_required, 1)) * 100)
-        strong_ratio = (len(strengths) / max(total_present, 1)) * 100 if total_present > 0 else 0.0
-
-        # Claim penalty: if most skills are resume-only, reduce score
-        claim_penalty_score = 100.0
-        if total_present > 0:
-            unverified_ratio = len(claims_not_proven) / max(total_present, 1)
-            claim_penalty_score = max(0.0, 100.0 - (unverified_ratio * 50.0))
-
-        # Adjust weights when code quality score is available
-        if not github_checked:
-            # Drop the GitHub-based signals and rescale the rest to 100.
-            composite_score = min(100.0, round(
-                (match_score * 0.45 + nice_to_have_score * 0.15 + confidence * 0.15) / 0.75, 1
-            ))
-        elif code_quality_score is not None:
-            # Normalize code quality from 1-10 scale to 0-100
-            cq_normalized = min(100.0, max(0.0, code_quality_score * 10))
-            composite_score = min(100.0, round(
-                match_score * 0.35 +
-                nice_to_have_score * 0.12 +
-                confidence * 0.12 +
-                github_bonus * 0.08 +
-                strong_ratio * 0.08 +
-                claim_penalty_score * 0.05 +
-                cq_normalized * 0.20,
-                1
-            ))
-        else:
-            composite_score = min(100.0, round(
-                match_score * 0.45 +
-                nice_to_have_score * 0.15 +
-                confidence * 0.15 +
-                github_bonus * 0.10 +
-                strong_ratio * 0.10 +
-                claim_penalty_score * 0.05,
-                1
-            ))
+        # The resume decides 100 points: 75 for required skills, 25 for nice-to-have
+        # (or all 100 for required skills when the role has no nice-to-haves).
+        # GitHub can only add to that: up to 10 for verified required skills and
+        # up to 5 for code quality.
+        resume_points = match_score
+        if total_nice > 0:
+            resume_points = match_score * 0.75 + nice_to_have_score * 0.25
+        github_bonus = 10 * strong_count / max(total_required, 1)
+        if code_quality_score is not None:
+            github_bonus += 5 * min(1.0, max(0.0, code_quality_score / 10))
+        composite_score = round(min(100.0, resume_points + github_bonus), 1)
 
         logger.info(f"[SkillGapAnalyzer] RoleFit: {match_score}% | Gap: {gap_score}% | Confidence: {confidence}% | Composite: {composite_score}% | ProofRate: {proof_rate}%")
         logger.debug(f"[SkillGapAnalyzer] Missing required: {missing_required} | Unclaimed required: {unclaimed_required}")

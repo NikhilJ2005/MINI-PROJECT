@@ -1,9 +1,9 @@
 # Resume Skill Gap Analyzer — Mini Project
 
-AI-assisted resume & GitHub profile analyzer that detects skill gaps relative to target job roles, ranks candidates, and generates actionable coaching and learning plans.
+SkillSync answers one question for small companies and placement cells: **"I got 50 resumes for one job. Who should I interview first, and why?"** It ranks resumes against a job and shows the resume line behind every skill. Candidates can check their own resume against a role too.
 
 - Backend: FastAPI (Python) — resume parsing, GitHub analysis, ML models, report generation
-- Frontend: Vite + React — upload resumes, view results, compare candidates
+- Frontend: Vite + React — create jobs, rank and shortlist applicants, check a resume
 - Optional LLM features via Groq for enhanced extraction, coaching, and interview prep
 - Docker + docker-compose for one-command local deployment
 
@@ -11,11 +11,11 @@ AI-assisted resume & GitHub profile analyzer that detects skill gaps relative to
 
 ## Quick demo / TL;DR
 
-- Upload a resume (PDF/DOCX/TXT) and provide a GitHub username and target role → the app returns:
-  - Detected skills and confidence scores
-  - Per-skill status (Demonstrated / Claimed only / Missing)
-  - Overall match & gap score vs the role
-  - Suggested learning path and interview prep (LLM-powered if enabled)
+- Open the site and click **Continue as Demo Recruiter**. There is no email or password.
+- The sample job already has made-up applicants. Open one to see the proof behind their rank.
+- Create your own job by pasting a job description, then drop in resumes (PDF, Word, text or ZIP).
+- Shortlist people and download the list as an Excel file.
+- Each visitor's data is private to their browser and deleted after 7 days.
 
 ---
 
@@ -27,7 +27,8 @@ AI-assisted resume & GitHub profile analyzer that detects skill gaps relative to
 - 20 job role templates with required/desired skills
 - ML ensemble: Logistic Regression + Decision Tree for skill prediction & confidence
 - Optional LLM (Groq) for advanced extraction, personalized coaching, and question generation
-- Batch analysis, candidate comparison, PDF/CSV export
+- Up to 50 resumes at a time, ranked with proof, with Excel export
+- PDF/CSV export of a candidate's own report
 - Docker-ready, with a Railway setup
 
 ---
@@ -81,8 +82,8 @@ AI-assisted resume & GitHub profile analyzer that detects skill gaps relative to
 
 ## How it fits together
 
-1. Frontend (Vite + React) provides an upload form and UI to enter GitHub username and target role.
-2. Frontend calls the FastAPI backend (/analyze, /analyze-text, /analyze-batch).
+1. Frontend (Vite + React) has a recruiter side (jobs and applicants) and a candidate side (check one resume).
+2. Frontend calls the FastAPI backend: /jobs for recruiters, /analyze for candidates.
 3. Backend:
    - Parses resume text and extracts candidate claims (spaCy + regex + aliases)
    - Analyzes GitHub profile/repos for demonstrated skills
@@ -124,7 +125,7 @@ pip install -r requirements.txt
 python -m spacy download en_core_web_sm
 
 cp .env.example .env
-# set RECRUITER_PASSWORD, GITHUB_TOKEN and GROQ_API_KEY
+# optional: set GITHUB_TOKEN and GROQ_API_KEY
 
 uvicorn main:app --reload --port 8000
 ```
@@ -140,9 +141,8 @@ npm run dev
 
 ## Environment variables
 
-The app runs without any of these, but recruiter features stay locked until you set a password. All settings are listed in `backend/.env.example`.
+The app runs without any of these. All settings are listed in `backend/.env.example`.
 
-- RECRUITER_PASSWORD — unlocks batch analysis, candidates, rankings and the dashboard
 - GITHUB_TOKEN (optional) — GitHub API token increase rate limits for repo analysis
 - GROQ_API_KEY (optional) — enable the AI features
 - CORS_ORIGINS (optional) — extra allowed origins, comma-separated
@@ -154,11 +154,10 @@ The app runs without any of these, but recruiter features stay locked until you 
 - GET /health         — health check
 - POST /analyze       — analyze uploaded resume file
 - POST /analyze-text  — analyze raw resume text
-- POST /analyze-batch — analyze multiple resumes
+- POST /demo/recruiter — open a private demo workspace
+- /jobs and /jobs/{id} — jobs, applicants, decisions and Excel export
 - GET /job-roles      — list supported job roles
 - GET /skills-master  — list all skills
-- GET /candidates     — list candidates
-- GET /dashboard      — analytics dashboard
 
 
 ---
@@ -166,7 +165,7 @@ The app runs without any of these, but recruiter features stay locked until you 
 ## ML & LLM notes
 
 - Ensemble: Logistic Regression (calibrated) + Decision Tree (max depth 15) — used together for probabilities and explainability.
-- Skill gap scoring includes match percentage, per-skill status, and averaged confidence.
+- The match score is the share of required skills on the resume. GitHub can verify a skill but never lowers the score.
 - LLM features are optional and only enabled when GROQ_API_KEY is supplied; without it, the system uses deterministic parsing + ML.
 
 ---

@@ -2,10 +2,12 @@ import "./cssFile/Summary.css";
 function Summary({summary}){
     const cards=[
         {value:summary.total_resume_skills,label:"Resume Skills"},
-        {value:summary.total_github_skills,label:"GitHub Skills"},
         {value:summary.missing_critical_skills,label:"Missing Critical Skills"},
-        {value:Number(summary?.confidence_score ?? 0).toFixed(1) + "%",label:"ML Confidence"},
-    ]
+    ];
+    if (summary.score_basis !== "resume_only") {
+        cards.push({value:summary.total_github_skills,label:"GitHub Skills"});
+        cards.push({value:Math.round(summary?.proof_rate ?? 0) + "%",label:"Skills Verified on GitHub"});
+    }
     return(
         <div className="summary-grid">
             {cards.map((card,index)=>(

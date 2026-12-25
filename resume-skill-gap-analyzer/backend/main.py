@@ -44,6 +44,7 @@ load_dotenv()
 # Import all pipeline modules
 from modules.auth import AuthService
 from modules.config import UNSAFE_CODE_RUNNER_ENABLED
+from modules.job_store import WORKSPACE_DAYS, JobStore
 from modules.resume_parser import (
     ResumeParser, compile_skill_patterns, find_skills, set_compiled_patterns,
     set_flat_skills, set_skill_aliases,
@@ -63,7 +64,6 @@ from modules.groq_llm import (
     generate_candidate_summary,
     generate_batch_executive_report,
     generate_jd_skills_extraction,
-    generate_culture_fit_analysis,
     generate_skill_credibility_assessment,
     generate_role_fit_narrative,
 )
@@ -78,6 +78,7 @@ from modules.web_search import (
     enrich_learning_path,
 )
 from data.dataset_loader import DatasetLoader
+from jobs_api import create_jobs_router
 
 # ---------------------------------------------------------------------------
 #  Load Environment Variables
@@ -122,9 +123,27 @@ class AppState:
         self.report_generator: ReportGenerator = None    # type: ignore
         self.dataset_loader: DatasetLoader = None        # type: ignore
         self.db: Database = None                         # type: ignore
+        self.jobs: JobStore = None                       # type: ignore
         self.last_retrain_time: float = 0.0
 
 state = AppState()
+
+
+def delete_old_data() -> None:
+    """Keep the promise that uploads are deleted after a week."""
+    expired = state.jobs.delete_expired()
+    old = state.db.delete_candidates_before(time.time() - WORKSPACE_DAYS * 86400)
+    if expired or old:
+        logger.info(f"[Cleanup] Deleted {expired} expired workspaces and {old} old analyses")
+
+
+async def _cleanup_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(delete_old_data)
+        except Exception as e:
+            logger.error(f"[Cleanup] Failed, will try again in an hour: {e}")
+        await asyncio.sleep(3600)
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +199,7 @@ async def lifespan(app: FastAPI):
     state.report_generator = ReportGenerator()
     state.dataset_loader = DatasetLoader()
     state.db = Database()
+    state.jobs = JobStore(state.db)
 
     # Roles recruiters created earlier. Built-in roles always win a name clash.
     state.builtin_roles = frozenset(state.job_roles_data)
@@ -211,7 +231,9 @@ async def lifespan(app: FastAPI):
                 f"DT acc: {state.ml_model.dt_accuracy}% | "
                 f"Roles: {len(state.job_roles_data)} | Skills: {total_skills}")
 
+    cleanup = asyncio.create_task(_cleanup_loop())
     yield
+    cleanup.cancel()
 
     if state.github_analyzer:
         await state.github_analyzer.close()
@@ -297,8 +319,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-Analysis-Token"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-Analysis-Token", "X-Workspace-Token"],
     expose_headers=["Content-Disposition"],
 )
 
@@ -363,6 +385,7 @@ async def _run_single_analysis(
     personal_info: Dict = None,
     filename: str = "",
     role_data: Dict = None,
+    for_recruiter: bool = True,
 ) -> Dict:
     """Run the full pipeline for a single candidate. Returns report + metadata."""
     role_data = role_data or state.job_roles_data[target_role]
@@ -396,7 +419,7 @@ async def _run_single_analysis(
     # The rest is blocking (ML and AI calls), so keep it off the event loop.
     return await asyncio.to_thread(
         _build_report, resume_text, claimed_skills, demonstrated_skills, github_username,
-        github_result, role_data, target_role, personal_info, filename,
+        github_result, role_data, target_role, personal_info, filename, for_recruiter,
     )
 
 
@@ -406,18 +429,13 @@ def _analysis_warnings(github_result: Dict, ai_failed: bool) -> List[str]:
     status = github_result.get("status")
     if status == "unavailable":
         warnings.append(
-            "GitHub could not be checked right now, so this score is based on the resume "
-            "alone. Run the analysis again later for a verified score."
+            "GitHub could not be checked right now, so no skills are marked as verified. "
+            "This does not lower the score."
         )
     elif status == "not_found":
         warnings.append(
-            "That GitHub profile was not found, so no skills could be verified. "
-            "Unverified resume skills count for 40%."
-        )
-    elif status == "not_provided":
-        warnings.append(
-            "No GitHub username was given, so no skills could be verified. "
-            "Unverified resume skills count for 40%."
+            "That GitHub profile was not found, so no skills are marked as verified. "
+            "This does not lower the score."
         )
     elif github_result.get("partial"):
         warnings.append(
@@ -438,6 +456,7 @@ def _build_report(
     target_role: str,
     personal_info: Optional[Dict],
     filename: str,
+    for_recruiter: bool,
 ) -> Dict:
     """Score the candidate and build the report. Blocking: call it from a thread."""
     # LLM-enhanced skill extraction (if Groq is available)
@@ -482,7 +501,7 @@ def _build_report(
         probabilities=ensemble_probabilities,
         skill_matrix=skill_matrix,
         code_quality_score=cq_score,
-        github_checked=github_result.get("status") != "unavailable",
+        github_checked=github_result.get("status") == "ok",
     )
 
     # Report
@@ -548,51 +567,43 @@ def _build_report(
                 report["ai_learning_path"] = ai_learning_path
                 report.pop("learning_path", None)  # AI version supersedes static version
 
-            # AI Candidate Summary (recruiter-facing)
-            candidate_name = (personal_info or {}).get("name", filename or "Candidate")
-            ai_summary = generate_candidate_summary(
-                candidate_name=candidate_name,
-                resume_text=resume_text,
-                target_role=target_role,
-                match_score=analysis["match_score"],
-                strengths=analysis["strengths"],
-                missing_skills=analysis["missing_required"],
-                github_insights=report.get("github_insights"),
-            )
-            if ai_summary:
-                report["ai_candidate_summary"] = ai_summary
-
-            # AI Culture Fit & Soft Skills
-            ai_culture = generate_culture_fit_analysis(
-                resume_text=resume_text,
-                target_role=target_role,
-            )
-            if ai_culture:
-                report["ai_culture_fit"] = ai_culture
-
-            # AI Skill Credibility Assessment (validates resume-only claims)
-            if analysis["claims_not_proven"]:
-                ai_credibility = generate_skill_credibility_assessment(
+            if for_recruiter:  # candidates never see these, so don't spend AI quota on them
+                candidate_name = (personal_info or {}).get("name", filename or "Candidate")
+                ai_summary = generate_candidate_summary(
+                    candidate_name=candidate_name,
                     resume_text=resume_text,
-                    claimed_skills=claimed_skills,
-                    demonstrated_skills=demonstrated_skills,
-                    claims_not_proven=analysis["claims_not_proven"],
+                    target_role=target_role,
+                    match_score=analysis["match_score"],
+                    strengths=analysis["strengths"],
+                    missing_skills=analysis["missing_required"],
+                    github_insights=report.get("github_insights"),
                 )
-                if ai_credibility:
-                    report["ai_skill_credibility"] = ai_credibility
+                if ai_summary:
+                    report["ai_candidate_summary"] = ai_summary
 
-            # AI Role-Fit Narrative (detailed fit analysis)
-            ai_role_fit = generate_role_fit_narrative(
-                target_role=target_role,
-                match_score=analysis["match_score"],
-                strengths=analysis["strengths"],
-                missing_skills=analysis["missing_required"],
-                claims_not_proven=analysis.get("claims_not_proven", []),
-                hidden_strengths=analysis.get("hidden_strengths", []),
-                github_insights=report.get("github_insights"),
-            )
-            if ai_role_fit:
-                report["ai_role_fit_narrative"] = ai_role_fit
+                # AI Skill Credibility Assessment (validates resume-only claims)
+                if analysis["claims_not_proven"]:
+                    ai_credibility = generate_skill_credibility_assessment(
+                        resume_text=resume_text,
+                        claimed_skills=claimed_skills,
+                        demonstrated_skills=demonstrated_skills,
+                        claims_not_proven=analysis["claims_not_proven"],
+                    )
+                    if ai_credibility:
+                        report["ai_skill_credibility"] = ai_credibility
+
+                # AI Role-Fit Narrative (detailed fit analysis)
+                ai_role_fit = generate_role_fit_narrative(
+                    target_role=target_role,
+                    match_score=analysis["match_score"],
+                    strengths=analysis["strengths"],
+                    missing_skills=analysis["missing_required"],
+                    claims_not_proven=analysis.get("claims_not_proven", []),
+                    hidden_strengths=analysis.get("hidden_strengths", []),
+                    github_insights=report.get("github_insights"),
+                )
+                if ai_role_fit:
+                    report["ai_role_fit_narrative"] = ai_role_fit
 
         except Exception as e:
             logger.warning(f"[GroqLLM] Enhancement failed (non-critical): {e}")
@@ -674,6 +685,7 @@ async def _analyze_and_save(
             personal_info=personal_info,
             filename=filename,
             role_data=role_data,
+            for_recruiter=recruiter,
         )
         candidate_id, analysis_id = await asyncio.to_thread(
             _save_analysis, personal_info, resume_text, filename, target_role, result
@@ -749,13 +761,12 @@ async def app_info():
             "Skill gap analysis against target job roles",
             "Job matching with ML-based scoring",
             "GitHub profile analysis for demonstrated skills",
-            "Batch multi-resume upload with candidate ranking",
+            "Jobs with ranked applicants and the resume line behind each skill",
             "LLM-powered AI feedback and interview questions",
             "AI-generated learning paths for skill improvement",
             "Candidate database with SQLite persistence",
-            "Side-by-side candidate comparison",
             "Job description parsing for custom roles",
-            "Dashboard analytics and reporting",
+            "Private demo workspaces, deleted after 7 days",
         ],
         "endpoints": [
             {"path": "/api/info",        "method": "GET",  "description": "App metadata (this endpoint)"},
@@ -766,7 +777,8 @@ async def app_info():
             {"path": "/skills-master",   "method": "GET",  "description": "Full skills taxonomy"},
             {"path": "/analyze",         "method": "POST", "description": "Analyze a single resume (file upload)"},
             {"path": "/analyze-text",    "method": "POST", "description": "Analyze a single resume (raw text)"},
-            {"path": "/analyze-batch",   "method": "POST", "description": "Batch analyze multiple resumes"},
+            {"path": "/demo/recruiter",  "method": "POST", "description": "Open a private demo workspace"},
+            {"path": "/jobs",            "method": "GET",  "description": "Jobs in your workspace"},
             {"path": "/parse-job-description", "method": "POST", "description": "Extract skills from a job description"},
             {"path": "/candidates",      "method": "GET",  "description": "List all stored candidates"},
             {"path": "/compare",         "method": "POST", "description": "Side-by-side candidate comparison"},
@@ -1701,20 +1713,6 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
                 write_text(f"  [{rec.get('priority', '')}] {rec.get('action', '')}", fontsize=9, color=priority_color)
             y += 5
 
-        # --- AI Culture Fit (if available) ---
-        culture = report.get("ai_culture_fit")
-        if culture:
-            write_separator()
-            write_text("CULTURE & SOFT SKILLS", fontsize=13, bold=True, color=(0.1, 0.2, 0.5))
-            y += 3
-            if culture.get("soft_skills"):
-                write_text(f"Soft Skills: {', '.join(culture['soft_skills'])}", fontsize=10)
-            if culture.get("communication_score"):
-                write_text(f"Communication Score: {culture['communication_score']}/10", fontsize=10)
-            if culture.get("team_fit_notes"):
-                write_text(f"Team Fit: {culture['team_fit_notes']}", fontsize=10)
-            y += 5
-
         # --- Learning Path ---
         learning_path = report.get("learning_path") or []
         if learning_path and not report.get("ai_learning_path"):
@@ -1975,6 +1973,9 @@ def export_candidates_csv(target_role: str = ""):
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+app.include_router(create_jobs_router(state, limiter))
 
 
 # ---------------------------------------------------------------------------

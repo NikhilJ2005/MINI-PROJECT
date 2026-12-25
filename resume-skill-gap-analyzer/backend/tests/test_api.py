@@ -72,7 +72,7 @@ PUBLIC_ENDPOINTS = {
     "/health", "/api/health", "/api/info", "/config", "/login", "/job-roles", "/skills-master",
     "/analyze", "/analyze-text", "/parse-job-description", "/code-challenge",
     "/challenge/problems", "/challenge/problem/{problem_id}", "/challenge/submit",
-    "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/{full_path:path}",
+    "/demo/recruiter", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/{full_path:path}",
 }
 
 
@@ -91,7 +91,12 @@ def test_every_endpoint_is_public_on_purpose_or_protected(client):
         "/export/batch-csv/{batch_id}",
     } | {p for _, p in RECRUITER_ENDPOINTS}
     paths = {r.path for r in main.app.routes if hasattr(r, "methods")}
-    assert paths - PUBLIC_ENDPOINTS - protected - recruiter_paths == set()
+    workspace_paths = {p for p in paths if p == "/workspace" or p.startswith("/jobs")}  # see test_jobs.py
+    assert paths - PUBLIC_ENDPOINTS - protected - recruiter_paths - workspace_paths == set()
+    for path in workspace_paths:
+        method = next(iter(next(r for r in main.app.routes if r.path == path).methods))
+        url = path.format(job_id=1, applicant_id=1)
+        assert client.request(method, url).status_code == 401, path
 
 
 def test_login(client):
@@ -140,21 +145,23 @@ def test_code_runner_is_off_by_default(client):
 
 
 # ---------------------------------------------------------------- analysis
-def test_github_outage_scores_the_resume_alone_and_says_so(client, github):
+def test_a_github_outage_does_not_change_the_score_and_is_reported(client, github):
     verified = analyze(client).json()
     github.result = {"status": "unavailable", "demonstrated_skills": [], "error": "rate limit"}
     outage = analyze(client).json()
     summary = outage["executive_summary"]
     assert summary["score_basis"] == "resume_only"
-    assert summary["match_score"] > verified["executive_summary"]["match_score"]
+    assert summary["match_score"] == verified["executive_summary"]["match_score"] == 85.7  # Scikit-learn is missing
     assert "GitHub could not be checked" in outage["warnings"][0]
     assert verified["warnings"] == []
 
 
-def test_leaving_out_github_does_not_raise_the_score(client):
+def test_leaving_out_github_does_not_lower_the_score(client, github):
+    github.result = {"status": "not_provided", "demonstrated_skills": [], "error": ""}
     result = analyze(client, username="").json()
-    assert result["executive_summary"]["score_basis"] == "resume_and_github"
-    assert "No GitHub username" in result["warnings"][0]
+    assert result["executive_summary"]["match_score"] == 85.7
+    assert result["executive_summary"]["score_basis"] == "resume_only"
+    assert result["warnings"] == []
 
 
 def test_unreadable_resume_gives_a_clear_message(client):
