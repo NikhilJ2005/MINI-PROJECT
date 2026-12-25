@@ -350,7 +350,7 @@ class TestSkillGapAnalyzer:
         assert result["match_score"] < 100.0
 
     def test_match_score_equals_100_only_when_all_required_present(self):
-        """match_score should be 100 only when all required skills are 'strong' (resume+GitHub)."""
+        """match_score should be 100 only when every required skill is on the resume."""
         result = self._run_analyzer(
             claimed=["Python", "React", "Docker"],
             demonstrated=["Python", "React", "Docker"],
@@ -361,19 +361,28 @@ class TestSkillGapAnalyzer:
         assert result["match_score"] == 100.0
 
     def test_match_score_consistency(self):
-        """match_score uses weighted formula: strong=1.0, claimed_only=0.4, unclaimed/missing=0."""
+        """match_score is the share of required skills that are on the resume."""
         result = self._run_analyzer(
             claimed=["Python"],
             demonstrated=["Docker"],
             required=["Python", "Docker", "AWS", "TypeScript"],
         )
-        # Python=claimed_only (0.4 credit), Docker=unclaimed (0 credit),
-        # AWS=missing (0), TypeScript=missing (0)
-        expected_score = round(100 * (1 * 0.4) / 4, 1)  # = 10.0
-        assert result["match_score"] == expected_score
+        # Only Python is on the resume. Docker is on GitHub but was not claimed.
+        assert result["match_score"] == 25.0
         assert "Docker" in result["unclaimed_required"]
         assert "AWS" in result["missing_required"]
         assert "TypeScript" in result["missing_required"]
+
+    def test_github_never_lowers_a_score(self):
+        """Going from no GitHub to any GitHub result can only raise the ranking score."""
+        required = ["Python", "Docker", "AWS"]
+        without = self._run_analyzer(claimed=["Python", "Docker"], demonstrated=[], required=required)
+        assert without["match_score"] == 66.7
+        for found in ([], ["Rust"], ["Python"], ["Python", "Docker", "AWS"]):
+            result = self._run_analyzer(claimed=["Python", "Docker"], demonstrated=found, required=required)
+            assert result["match_score"] == without["match_score"]
+            assert result["composite_score"] >= without["composite_score"]
+        assert result["composite_score"] > without["composite_score"]
 
     def test_match_score_zero_when_all_required_missing(self):
         """match_score should be 0 when none of the required skills are present."""

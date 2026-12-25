@@ -1,0 +1,235 @@
+"""
+Storage for demo workspaces: jobs, applicants, and the recruiter's decisions.
+
+Each visitor gets a private workspace, opened with a random token that only their
+browser holds. Workspaces are deleted for good after WORKSPACE_DAYS.
+"""
+
+import hashlib
+import json
+import secrets
+import time
+from typing import Dict, List, Optional, Tuple
+
+from modules.database import Database
+
+WORKSPACE_DAYS = 7
+MAX_JOBS = 10
+MAX_APPLICANTS = 100
+MAX_STORAGE_BYTES = 400 * 1024 * 1024
+
+_CONTACT_FIELDS = ("name", "email", "phone", "education", "linkedin_url", "github_url")
+_SUMMARY_COLUMNS = ("id", *_CONTACT_FIELDS, "filename", "match", "status", "notes", "created_at")
+
+
+class LimitReached(Exception):
+    """The message is safe to show to the visitor."""
+
+
+class JobStore:
+    def __init__(self, db: Database) -> None:
+        self._connect = db._connect
+        with self._connect() as conn:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS workspaces (
+                    id TEXT PRIMARY KEY,
+                    expires_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    skills TEXT NOT NULL,
+                    is_sample INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS applicants (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    phone TEXT NOT NULL,
+                    education TEXT NOT NULL,
+                    linkedin_url TEXT NOT NULL,
+                    github_url TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    resume_text TEXT NOT NULL,
+                    match TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'new',
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_jobs_workspace ON jobs(workspace_id);
+                CREATE INDEX IF NOT EXISTS idx_applicants_job ON applicants(job_id);
+            """)
+
+    # ----------------------------------------------------------- workspaces
+    @staticmethod
+    def _workspace_id(token: str) -> str:
+        # Only the hash is stored, so a copy of the database opens nothing.
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def create_workspace(self) -> Tuple[str, str, float]:
+        """Returns (token, workspace_id, expires_at)."""
+        token = secrets.token_urlsafe(32)
+        workspace_id = self._workspace_id(token)
+        expires_at = time.time() + WORKSPACE_DAYS * 86400
+        with self._connect() as conn:
+            page, total, free = (
+                conn.execute(f"PRAGMA {name}").fetchone()[0]
+                for name in ("page_size", "page_count", "freelist_count")
+            )
+            if page * (total - free) > MAX_STORAGE_BYTES:
+                raise LimitReached("The demo is full right now. Please try again tomorrow.")
+            conn.execute("INSERT INTO workspaces VALUES (?, ?)", (workspace_id, expires_at))
+        return token, workspace_id, expires_at
+
+    def open_workspace(self, token: str) -> Optional[Dict]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, expires_at FROM workspaces WHERE id = ? AND expires_at > ?",
+                (self._workspace_id(token), time.time()),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def delete_workspace(self, workspace_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM workspaces WHERE id = ?", (workspace_id,))
+
+    def delete_expired(self) -> int:
+        with self._connect() as conn:
+            return conn.execute(
+                "DELETE FROM workspaces WHERE expires_at <= ?", (time.time(),)
+            ).rowcount
+
+    # ----------------------------------------------------------------- jobs
+    @staticmethod
+    def _job(row) -> Dict:
+        job = dict(row)
+        job["skills"] = json.loads(job["skills"])
+        job["is_sample"] = bool(job["is_sample"])
+        return job
+
+    def create_job(
+        self, workspace_id: str, title: str, description: str, skills: List[Dict], is_sample=False,
+    ) -> int:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            count = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE workspace_id = ?", (workspace_id,)
+            ).fetchone()[0]
+            if count >= MAX_JOBS:
+                raise LimitReached(f"The demo allows {MAX_JOBS} jobs. Delete one to add another.")
+            return conn.execute("""
+                INSERT INTO jobs (workspace_id, title, description, skills, is_sample, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (workspace_id, title, description, json.dumps(skills), is_sample, time.time())).lastrowid
+
+    def list_jobs(self, workspace_id: str) -> List[Dict]:
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT j.id, j.title, j.skills, j.is_sample, j.created_at,
+                       COUNT(a.id) AS applicant_count,
+                       COALESCE(SUM(a.status = 'shortlist'), 0) AS shortlisted_count,
+                       COALESCE(SUM(a.status = 'new'), 0) AS new_count
+                FROM jobs j LEFT JOIN applicants a ON a.job_id = j.id
+                WHERE j.workspace_id = ? GROUP BY j.id ORDER BY j.id DESC
+            """, (workspace_id,)).fetchall()
+            return [self._job(r) for r in rows]
+
+    def get_job(self, workspace_id: str, job_id: int) -> Optional[Dict]:
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT id, title, description, skills, is_sample, created_at
+                FROM jobs WHERE id = ? AND workspace_id = ?
+            """, (job_id, workspace_id)).fetchone()
+            return self._job(row) if row else None
+
+    def update_job(self, job_id: int, title: str, description: str, skills: List[Dict], match) -> None:
+        """Save the job and check every resume again. `match` is called with a resume's text."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE jobs SET title = ?, description = ?, skills = ? WHERE id = ?",
+                (title, description, json.dumps(skills), job_id),
+            )
+            for row in conn.execute(
+                "SELECT id, resume_text FROM applicants WHERE job_id = ?", (job_id,)
+            ).fetchall():
+                conn.execute("UPDATE applicants SET match = ? WHERE id = ?",
+                             (json.dumps(match(row["resume_text"])), row["id"]))
+
+    def delete_job(self, job_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+
+    # ----------------------------------------------------------- applicants
+    @staticmethod
+    def _applicant(row) -> Dict:
+        applicant = dict(row)
+        applicant["match"] = json.loads(applicant["match"])
+        return applicant
+
+    def save_applicant(self, job_id: int, info: Dict, filename: str, text: str, match: Dict) -> Tuple[int, bool]:
+        """
+        Add an applicant. Returns (id, updated).
+
+        A newer resume from the same person (same name and email, or the very same
+        text) replaces the old one and keeps the recruiter's decision and notes.
+        """
+        values = [info.get(f) or "" for f in _CONTACT_FIELDS] + [filename, text, json.dumps(match)]
+        columns = (*_CONTACT_FIELDS, "filename", "resume_text", "match")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("""
+                SELECT id FROM applicants WHERE job_id = ? AND (
+                    resume_text = ? OR (email != '' AND lower(email) = lower(?) AND lower(name) = lower(?))
+                )
+            """, (job_id, text, info.get("email") or "", info.get("name") or "")).fetchone()
+            if existing:
+                conn.execute(
+                    f"UPDATE applicants SET {', '.join(f'{c} = ?' for c in columns)} WHERE id = ?",
+                    (*values, existing["id"]),
+                )
+                return existing["id"], True
+            count = conn.execute(
+                "SELECT COUNT(*) FROM applicants WHERE job_id = ?", (job_id,)
+            ).fetchone()[0]
+            if count >= MAX_APPLICANTS:
+                raise LimitReached(f"The demo allows {MAX_APPLICANTS} resumes for each job.")
+            return conn.execute(
+                f"INSERT INTO applicants (job_id, {', '.join(columns)}, created_at) "
+                f"VALUES ({', '.join('?' * (len(columns) + 2))})",
+                (job_id, *values, time.time()),
+            ).lastrowid, False
+
+    def list_applicants(self, job_id: int) -> List[Dict]:
+        """Everyone who applied, without the full resume text."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT {', '.join(_SUMMARY_COLUMNS)} FROM applicants WHERE job_id = ?", (job_id,)
+            ).fetchall()
+            return [self._applicant(r) for r in rows]
+
+    def get_resume_text(self, job_id: int, applicant_id: int) -> Optional[str]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT resume_text FROM applicants WHERE id = ? AND job_id = ?", (applicant_id, job_id)
+            ).fetchone()
+            return row["resume_text"] if row else None
+
+    def update_applicant(self, job_id: int, applicant_id: int, changes: Dict) -> bool:
+        """Change the decision ('status') or 'notes'."""
+        fields = [f for f in ("status", "notes") if f in changes]
+        with self._connect() as conn:
+            return conn.execute(
+                f"UPDATE applicants SET {', '.join(f'{f} = ?' for f in fields)} WHERE id = ? AND job_id = ?",
+                (*(changes[f] for f in fields), applicant_id, job_id),
+            ).rowcount > 0
+
+    def delete_applicant(self, job_id: int, applicant_id: int) -> bool:
+        with self._connect() as conn:
+            return conn.execute(
+                "DELETE FROM applicants WHERE id = ? AND job_id = ?", (applicant_id, job_id)
+            ).rowcount > 0

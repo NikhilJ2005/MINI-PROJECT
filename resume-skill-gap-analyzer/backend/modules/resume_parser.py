@@ -210,13 +210,18 @@ def get_flat_skills() -> List[str]:
     return _all_skills_flat
 
 
+MAX_UNPACKED_DOCX = 100 * 1024 * 1024
+
+
 class ResumeParser:
     """Parses resume files and extracts technical skills and personal info from the text."""
 
     # Regex patterns for extracting personal info
     EMAIL_PATTERN = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
     PHONE_PATTERN = re.compile(
-        r"(?:\+?\d{1,3}[\s\-]?)?\(?\d{3}\)?[\s\-]?\d{3}[\s\-]?\d{4}"
+        # Indian mobiles are often written 98765 43210, the rest as 555 123 4567.
+        r"(?:\+?91[\s\-]?)?\b[6-9]\d{4}[\s\-]\d{5}\b"
+        r"|(?:\+?\d{1,3}[\s\-]?)?\(?\d{3}\)?[\s\-]?\d{3}[\s\-]?\d{4}"
     )
     GITHUB_URL_PATTERN = re.compile(
         r"(?:https?://)?(?:www\.)?github\.com/([a-zA-Z0-9\-]+)", re.IGNORECASE
@@ -282,12 +287,31 @@ class ResumeParser:
     #  DOCX Text Extraction
     # -----------------------------------------------------------------
     def extract_text_from_docx(self, file_bytes: bytes) -> str:
-        """Extract raw text from a DOCX file using python-docx."""
+        """Extract raw text from a DOCX file, including tables, in reading order."""
         import io
+        import zipfile
         try:
             from docx import Document
-            doc = Document(io.BytesIO(file_bytes))
-            paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+            from docx.table import Table
+
+            # A .docx is a zip, and a tiny one can unpack to gigabytes.
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
+                if sum(f.file_size for f in archive.infolist()) > MAX_UNPACKED_DOCX:
+                    raise ValueError("the file unpacks to an unreasonable size")
+
+            def read(container):
+                for item in container.iter_inner_content():
+                    if isinstance(item, Table):
+                        seen = set()
+                        for row in item.rows:
+                            for cell in row.cells:
+                                if cell._tc not in seen:  # merged cells repeat
+                                    seen.add(cell._tc)
+                                    yield from read(cell)
+                    else:
+                        yield item.text
+
+            paragraphs = [text for text in read(Document(io.BytesIO(file_bytes))) if text.strip()]
             text = "\n".join(paragraphs)
             text = normalize_pdf_text(text)
             logger.info(f"[ResumeParser] Extracted text from DOCX ({len(paragraphs)} paragraphs).")
@@ -506,9 +530,23 @@ class ResumeParser:
         if education_lines:
             info["education"] = " | ".join(education_lines[:3])
 
-        logger.info(f"[ResumeParser] Extracted info — Name: {info['name']}, "
-                    f"Email: {info['email']}, GitHub: {info['github_username']}")
         return info
+
+    def read_text(self, file_bytes: bytes, filename: str) -> str:
+        """Get the text out of a resume file. Raises ValueError when there is none."""
+        readers = {
+            ".pdf": self.extract_text_from_pdf,
+            ".docx": self.extract_text_from_docx,
+            ".txt": self.extract_text_from_txt,
+        }
+        reader = next((r for ext, r in readers.items() if filename.lower().endswith(ext)), None)
+        if reader is None:
+            raise ValueError(f"'{filename}' is not a PDF, Word (.docx) or text file.")
+        text = reader(file_bytes)
+        if not text.strip():
+            logger.warning("[ResumeParser] No text extracted from file.")
+            raise ValueError(f"Could not extract text from '{filename}'. The file may be empty, corrupted, or image-based.")
+        return text
 
     # -----------------------------------------------------------------
     #  Main Parse Method (Entry Point)
@@ -538,26 +576,7 @@ class ResumeParser:
         """
         logger.info(f"[ResumeParser] Parsing file: {filename}")
 
-        # Route to the appropriate extractor based on file extension
-        if filename.lower().endswith(".pdf"):
-            raw_text = self.extract_text_from_pdf(file_bytes)
-        elif filename.lower().endswith(".docx"):
-            raw_text = self.extract_text_from_docx(file_bytes)
-        elif filename.lower().endswith(".txt"):
-            raw_text = self.extract_text_from_txt(file_bytes)
-        else:
-            # Unsupported format — return empty results
-            logger.error(f"[ResumeParser] Unsupported file type: {filename}")
-            return {
-                "raw_text": "",
-                "extracted_skills": [],
-                "skill_count": 0,
-            }
-
-        # Handle empty extraction (corrupted file, etc.)
-        if not raw_text or not raw_text.strip():
-            logger.warning("[ResumeParser] No text extracted from file.")
-            raise ValueError(f"Could not extract text from '{filename}'. The file may be empty, corrupted, or image-based.")
+        raw_text = self.read_text(file_bytes, filename)
 
         # Run spaCy NLP once and share the doc across both extraction methods
         spacy_doc = self.nlp(raw_text) if self.nlp else None

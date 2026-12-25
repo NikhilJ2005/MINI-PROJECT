@@ -1,0 +1,76 @@
+{
+  "title": "Backend Developer (sample)",
+  "description": "Backend Developer\nBluepeak Software (a made-up company)\n\nWe are looking for a backend developer to build and run the APIs behind our booking product.\n\nMust have:\n- Python in real projects\n- Building REST APIs\n- SQL databases\n- Docker\n- Git\n\nNice to have:\n- Django\n- AWS\n- Redis\n- CI/CD\n",
+  "skills": [
+    {
+      "name": "Python",
+      "must_have": true
+    },
+    {
+      "name": "REST API",
+      "must_have": true
+    },
+    {
+      "name": "SQL",
+      "must_have": true
+    },
+    {
+      "name": "Docker",
+      "must_have": true
+    },
+    {
+      "name": "Git",
+      "must_have": true
+    },
+    {
+      "name": "Django",
+      "must_have": false
+    },
+    {
+      "name": "AWS",
+      "must_have": false
+    },
+    {
+      "name": "Redis",
+      "must_have": false
+    },
+    {
+      "name": "CI/CD",
+      "must_have": false
+    }
+  ],
+  "resumes": [
+    {
+      "filename": "Ananya_Rao.pdf",
+      "text": "Ananya Rao\nananya.rao@example.com\n\nSUMMARY\nBackend developer with three years of experience in travel and payments products.\n\nEXPERIENCE\nBackend Developer, Lakeside Travel (2023 - 2026)\n• Built REST APIs in Python and Django that handle 40,000 bookings a day.\n• Designed the PostgreSQL schema and wrote SQL reports used by the finance team.\n• Moved 6 services to Docker and deployed them on AWS.\n• Cut page load time by 35% by caching search results in Redis.\n\nPROJECTS\nOpen-source rate limiter\n• Published a Python package with tests, reviewed and released through Git and GitHub Actions.\n\nEDUCATION\nB.Tech in Computer Science, Example Institute of Technology, 2023\n"
+    },
+    {
+      "filename": "Karan_Mehta.pdf",
+      "text": "Karan Mehta\nkaran.mehta@example.com\n\nEXPERIENCE\nSoftware Engineer, Orchard Pay (2022 - 2026)\n• Own the refunds service: FastAPI, PostgreSQL and Docker, with 99.95% uptime.\n• Designed REST APIs used by four partner banks.\n• Set up CI/CD so that every Git branch is tested before review.\n\nSoftware Engineering Intern, Tiny Harbor Labs (2021)\n• Wrote Python scripts that clean and load supplier data into MySQL.\n\nSKILLS\nPython, FastAPI, SQL, PostgreSQL, MySQL, Docker, Git, REST APIs, Linux\n\nEDUCATION\nB.E. in Information Technology, Example University, 2022\n"
+    },
+    {
+      "filename": "Meera_Nair.docx",
+      "text": "Meera Nair\nmeera.nair@example.com\n\nWORK EXPERIENCE\nJunior Developer, Greenleaf Clinics (2024 - 2026)\n- Developed the appointment system in Django with a MySQL database.\n- Added REST API endpoints for the mobile app and documented them for the app team.\n- Review teammates' code and manage releases with Git.\n\nSKILLS\nDjango, MySQL, HTML, CSS, JavaScript, Git\n\nEDUCATION\nMCA, Example College, 2024\n"
+    },
+    {
+      "filename": "Rohit_Kulkarni.pdf",
+      "text": "Rohit Kulkarni\nrohit.kulkarni@example.com\n\nOBJECTIVE\nFinal-year student looking for a first role as a developer.\n\nSKILLS\nPython, SQL, Docker, Git, REST API, AWS, Redis, Java, C++, HTML\n\nPROJECTS\nLibrary Management System\n• Built a Java desktop app that tracks books and fines for the college library.\n\nEDUCATION\nB.Tech in Computer Science, Example Engineering College, expected 2027\n"
+    },
+    {
+      "filename": "Sara_Thomas.pdf",
+      "text": "Sara Thomas\nsara.thomas@example.com\n\nEXPERIENCE\nJava Developer, Redwood Insurance (2021 - 2026)\n• Build REST APIs in Java and Spring Boot for the claims platform.\n• Tuned slow SQL queries, which cut the nightly job from 3 hours to 40 minutes.\n• Run services in Docker and Kubernetes on AWS.\n• Maintain Jenkins pipelines and Git workflows for a team of nine.\n\nSKILLS\nJava, Spring Boot, SQL, Oracle, Docker, Kubernetes, AWS, Git, Jenkins\n\nEDUCATION\nB.Sc in Computer Science, Example University, 2021\n"
+    },
+    {
+      "filename": "Arjun_Pillai.txt",
+      "text": "Arjun Pillai\narjun.pillai@example.com\n\nSUMMARY\nRecent graduate who enjoys building small, useful tools. Eager to learn Docker and AWS.\n\nPROJECTS\nHostel Mess Menu\n- Made a Flask website where 300 students vote on the weekly menu, with data stored in SQLite.\n- Shared the code with two classmates using Git.\n\nSKILLS\nPython, Flask, SQLite, Git, HTML\n\nEDUCATION\nB.Sc in Computer Science, Example College, 2026\n"
+    },
+    {
+      "filename": "Zoya_Khan.pdf",
+      "text": "Zoya Khan\nzoya.khan@example.com\n\nEXPERIENCE\nData Analyst, Sunfield Retail (2023 - 2026)\n• Write SQL queries and Tableau dashboards for 60 store managers.\n• Automated the weekly sales report with Python and Pandas, saving a day of work each week.\n\nSKILLS\nSQL, Python, Pandas, Tableau, Excel, Statistics\n\nEDUCATION\nB.Sc in Statistics, Example University, 2023\n"
+    },
+    {
+      "filename": "David_Fernandes.docx",
+      "text": "David Fernandes\ndavid.fernandes@example.com\n\nEXPERIENCE\nFrontend Developer, Paperkite Studio (2022 - 2026)\n- Build React and TypeScript interfaces for online shops.\n- Connect pages to REST APIs written by the backend team.\n- Lead design reviews and keep the shared component library in Git.\n\nSKILLS\nReact, TypeScript, JavaScript, HTML, CSS, Figma, Git\n\nEDUCATION\nB.A. in Design, Example College, 2022\n"
+    }
+  ]
+}

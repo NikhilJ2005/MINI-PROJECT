@@ -69,6 +69,7 @@ class Database:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA secure_delete=ON")  # deleted resumes are overwritten, not just unlisted
         try:
             yield conn
             conn.commit()
@@ -275,6 +276,10 @@ class Database:
                 "DELETE FROM candidates WHERE id = ?", (candidate_id,)
             )
             return cursor.rowcount > 0
+
+    def delete_candidates_before(self, cutoff: float) -> int:
+        with self._connect() as conn:
+            return conn.execute("DELETE FROM candidates WHERE created_at < ?", (cutoff,)).rowcount
 
     def get_candidate_count(self) -> int:
         with self._connect() as conn:
