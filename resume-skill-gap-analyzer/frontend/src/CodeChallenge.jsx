@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import "./cssFile/CodeChallenge.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+import { apiJson } from "./api";
 
 const SUPPORTED_LANGUAGES = [
   { label: "Python",     value: "python" },
@@ -21,7 +21,7 @@ const VERDICT_CLASS = {
   "Time Limit":    "cc-verdict-tle",
 };
 
-function CodeChallenge({ targetRole, candidateId, analysisId }) {
+function CodeChallenge() {
   const [problem, setProblem] = useState(null);
   const [problems, setProblems] = useState([]);
   const [selectedProblemId, setSelectedProblemId] = useState(DEFAULT_PROBLEM_ID);
@@ -53,8 +53,7 @@ function CodeChallenge({ targetRole, candidateId, analysisId }) {
 
   // Load problem list on mount
   useEffect(() => {
-    fetch(`${API_BASE_URL}/challenge/problems`)
-      .then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+    apiJson("/challenge/problems")
       .then((data) => setProblems(data))
       .catch((err) => {
         setError("Could not load problem list. Please try again later.");
@@ -68,9 +67,7 @@ function CodeChallenge({ targetRole, candidateId, analysisId }) {
     setError("");
     setResult(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/challenge/problem/${id}`);
-      if (!res.ok) throw new Error("Failed to fetch problem");
-      const data = await res.json();
+      const data = await apiJson(`/challenge/problem/${id}`);
       setProblem(data);
       setCode(data.starter_templates?.[language] || "");
       setStartTime(Date.now());
@@ -120,25 +117,13 @@ function CodeChallenge({ targetRole, candidateId, analysisId }) {
     setError("");
     setResult(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/challenge/submit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          problem_id: problem.id,
-          language,
-          code,
-          mode,
-        }),
+      const data = await apiJson("/challenge/submit", {
+        json: { problem_id: problem.id, language, code, mode },
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Submission failed.");
-        return;
-      }
       setResult(data);
       if (data.ok && timerRef.current) clearInterval(timerRef.current);
     } catch (err) {
-      setError("Network error: " + err.message);
+      setError(err.message);
     } finally {
       setSubmitting(false);
     }
@@ -326,9 +311,13 @@ function CodeChallenge({ targetRole, candidateId, analysisId }) {
                   {result.failed_cases.map((fc, i) => (
                     <div key={i} className="cc-failed-case">
                       <span className="cc-fc-label">Case #{fc.index + 1}</span>
-                      <span>Input: <code>{JSON.stringify(fc.input)}</code></span>
-                      <span>Expected: <code>{JSON.stringify(fc.expected)}</code></span>
-                      <span>Got: <code>{JSON.stringify(fc.actual)}</code></span>
+                      {fc.hidden ? <span>Hidden test</span> : (
+                        <>
+                          <span>Input: <code>{JSON.stringify(fc.input)}</code></span>
+                          <span>Expected: <code>{JSON.stringify(fc.expected)}</code></span>
+                          <span>Got: <code>{JSON.stringify(fc.actual)}</code></span>
+                        </>
+                      )}
                       {fc.error && <span className="cc-fc-error">{fc.error}</span>}
                     </div>
                   ))}

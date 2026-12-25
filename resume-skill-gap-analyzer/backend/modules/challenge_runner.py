@@ -9,6 +9,7 @@ returns a unified result schema.
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -64,7 +65,7 @@ def _error_result(verdict: str, stderr: str, stdout: str = "",
 def load_problem(problem_id: str) -> Dict:
     """Load a problem JSON from the problems directory."""
     path = PROBLEMS_DIR / f"{problem_id}.json"
-    if not path.exists():
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", problem_id) or not path.exists():
         raise FileNotFoundError(f"Problem '{problem_id}' not found.")
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
@@ -744,6 +745,19 @@ def _run_cpp(problem: Dict, user_code: str, tests: List[Dict],
 # Main public API
 # ---------------------------------------------------------------------------
 
+def _redact_hidden_cases(result: Dict, sample_count: int) -> Dict:
+    """Report that a hidden test failed without showing its input or answer."""
+    result["failed_cases"] = [
+        case if case["index"] < sample_count else {"index": case["index"], "hidden": True}
+        for case in result["failed_cases"]
+    ]
+    # The harness prints its own result line, which includes those values.
+    result["stdout"] = "\n".join(
+        line for line in result["stdout"].splitlines() if not line.startswith('{"passed"')
+    )
+    return result
+
+
 LANGUAGE_MAP = {
     "python": _run_python,
     "javascript": _run_javascript,
@@ -792,6 +806,7 @@ def run_challenge(problem_id: str, language: str, user_code: str,
 
     with tempfile.TemporaryDirectory() as tmpdir:
         try:
-            return runner_fn(problem, user_code, tests, tmpdir)
+            result = runner_fn(problem, user_code, tests, tmpdir)
+            return _redact_hidden_cases(result, len(tests_data.get("sample", [])))
         except Exception as exc:  # pragma: no cover
             return _error_result("Runtime Error", str(exc), total=len(tests))

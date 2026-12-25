@@ -1,45 +1,94 @@
-# Run: pip install -r requirements.txt
+# Exact versions for Python 3.11, generated from requirements.in (edit that file instead).
 # Then: python -m spacy download en_core_web_sm
-
-# --- Core Web Framework ---
-fastapi
-uvicorn
-python-multipart
-pydantic
-
-# --- ML & Data Science ---
-scikit-learn
-pandas
-numpy
-
-# --- NLP ---
-spacy
-
-# --- HTTP & Config ---
-httpx
-requests
-python-dotenv
-
-# --- PDF Parsing ---
-PyMuPDF
-
-# --- Model persistence ---
-joblib
-
-# --- Structured logging ---
-loguru
-
-# --- DOCX Support ---
-python-docx
-
-# --- LLM Integration (Groq) ---
-groq
-
-# --- Rate Limiting ---
-slowapi
-
-# --- HuggingFace Datasets (build-time data processing) ---
-datasets
-
-# --- Testing ---
-pytest
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+blis==1.3.4
+catalogue==2.0.10
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+cloudpathlib==0.26.0
+cloudpickle==3.1.3
+confection==1.3.4
+cymem==2.0.16
+datasets==5.2.0
+deprecated==1.3.1
+dill==0.4.1
+distro==1.9.0
+fastapi==0.168.4
+filelock==4.7.0
+flatbuffers==26.12.11
+fsspec==2026.9.0
+groq==1.7.0
+h11==0.16.0
+hf-xet==1.8.2
+httpcore==1.0.9
+httpcore2==2.18.2
+httpx==0.29.0
+httpx2==2.18.2
+huggingface-hub==2.8.0
+idna==3.22
+iniconfig==2.3.1
+jinja2==3.1.6
+joblib==1.6.0
+limits==5.8.0
+loguru==0.8.0
+lxml==6.2.1
+markdown-it-py==4.4.0
+markupsafe==3.0.4
+mdurl==0.1.2
+multiprocess==0.70.19
+murmurhash==1.0.16
+networkx==3.6.1
+numpy==2.4.6
+onnxruntime==1.32.0
+opentelemetry-api==1.46.2
+packaging==26.4
+pandas==3.1.2
+pluggy==1.7.0
+preshed==3.0.16
+protobuf==7.37.1
+psutil==7.2.2
+pyarrow==27.0.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.1
+pymupdf==2.3
+pymupdf-layout==2.3
+pymupdf4llm==2.3
+pytest==9.2.0
+python-dateutil==4.0.0
+python-docx==1.2.0
+python-dotenv==1.2.4
+python-multipart==0.0.37
+pyyaml==6.0.5
+requests==2.34.2
+rich==15.0.0
+scikit-learn==1.8.0
+scipy==1.17.1
+setuptools==84.2.1
+shellingham==1.5.4
+slowapi==0.1.10
+smart-open==10.0.6
+sniffio==1.3.1
+spacy==3.8.21
+spacy-legacy==3.0.12
+spacy-loggers==1.0.5
+srsly==2.5.6
+starlette==1.11.2
+tabulate==0.10.0
+thinc==10.0.0
+threadpoolctl==3.8.0
+tqdm==4.70.2
+truststore==0.10.5
+typer==0.29.5
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+urllib3==2.8.1
+uvicorn==0.58.0
+wasabi==1.1.3
+weasel==1.1.0
+wrapt==2.5.2
+xxhash==4.1.0

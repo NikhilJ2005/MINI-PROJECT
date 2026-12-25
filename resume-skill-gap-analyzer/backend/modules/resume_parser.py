@@ -99,26 +99,70 @@ def normalize_pdf_text(text: str) -> str:
     return text
 
 
+# Skills that are also everyday words. These only count when written the way the
+# skill is written, so "go to work" is not Go and "the rest of" is not REST.
+CASE_SENSITIVE_TERMS = {
+    "Go", "R", "Move", "Swift", "Rust", "Crystal", "Julia", "Assembly", "Shell", "Express",
+    "Spring", "Remix", "Astro", "Gin", "Fiber", "Echo", "Rocket", "Ray", "Panel", "Bun",
+    "Haystack", "Neptune", "Helm", "Consul", "Vault", "Packer", "Loki", "Sketch", "Notion",
+    "Slack", "Prefect", "Cursor", "Excel", "Render", "Railway", "Neon", "Convex", "Oracle",
+    "Spark", "LESS", "SOLID", "Transformer", "Flask", "Celery", "Node", "Nest", "Rails",
+    "REST", "Unity", "Falco", "Drizzle", "Electron", "Cockroach",
+}
+
+_SPECIAL_PATTERNS = {
+    # Not "Go to market", "Go-getter" or "Go through".
+    "Go": r"(?<![\w-])Go(?![\w-])(?!\s+(?:to|through|for|on|ahead|live|above|beyond|the|into|with)\b)",
+    # Not "R&D", and not a middle initial such as "John R. Smith".
+    "R": r"(?<![\w&'.])R(?![\w&'])(?!\.\s*[A-Z][a-z])",
+}
+
+
+def _term_pattern(term: str) -> "re.Pattern":
+    """Match a skill as a whole term, including ones like C++, F# and .NET."""
+    if term in _SPECIAL_PATTERNS:
+        return re.compile(_SPECIAL_PATTERNS[term])
+    left = r"(?<!\w)" if re.match(r"\w", term) else ""
+    right = r"(?!\w)" if re.search(r"\w$", term) else ""
+    flags = 0 if term in CASE_SENSITIVE_TERMS else re.IGNORECASE
+    return re.compile(left + re.escape(term) + right, flags)
+
+
 def compile_skill_patterns(
     skills_master: Dict[str, List[str]],
     skill_aliases: Dict[str, str] = None,
 ) -> Dict[str, "re.Pattern"]:
-    """Pre-compile regex patterns for all skills and aliases. Call once at startup."""
-    patterns = {}
-    for category, skills in skills_master.items():
-        for skill in skills:
-            if skill in ("C++", "C#"):
-                patterns[skill] = re.compile(re.escape(skill.lower()))
-            else:
-                patterns[skill] = re.compile(r"\b" + re.escape(skill.lower()) + r"\b")
-    # Compile alias patterns — map each alias to its canonical skill name
-    if skill_aliases:
-        for alias, canonical in skill_aliases.items():
-            if alias in ("C++", "C#"):
-                patterns[f"__alias__{alias}"] = re.compile(re.escape(alias.lower()))
-            else:
-                patterns[f"__alias__{alias}"] = re.compile(r"\b" + re.escape(alias.lower()) + r"\b")
+    """
+    Pre-compile regex patterns for all skills and aliases. Call once at startup.
+
+    Alias keys start with "__alias__". Use find_skills() to search text: it turns
+    those keys back into skill names. Search the original text, not a lowercased copy.
+    """
+    patterns = {
+        skill: _term_pattern(skill)
+        for skills in skills_master.values() for skill in skills
+    }
+    for alias in (skill_aliases or {}):
+        patterns[f"__alias__{alias}"] = _term_pattern(alias)
     return patterns
+
+
+def find_skills(text: str, skills_master: Dict[str, List[str]] = None) -> set:
+    """Return the canonical names of all skills mentioned in the text."""
+    patterns = get_compiled_patterns() or compile_skill_patterns(
+        skills_master or {}, get_skill_aliases()
+    )
+    aliases = get_skill_aliases()
+    found = set()
+    for key, pattern in patterns.items():
+        if pattern.search(text):
+            if key.startswith("__alias__"):
+                canonical = aliases.get(key[len("__alias__"):])
+                if canonical:
+                    found.add(canonical)
+            else:
+                found.add(key)
+    return found
 
 
 # Module-level alias mapping
@@ -296,36 +340,7 @@ class ResumeParser:
         Returns:
             A sorted, deduplicated list of skill names found in the text.
         """
-        found_skills = set()
-
-        # Lowercase version of the text for case-insensitive matching
-        text_lower = text.lower()
-
-        # Use pre-compiled patterns if available, otherwise compile on the fly
-        aliases = get_skill_aliases()
-        patterns = get_compiled_patterns()
-        if patterns:
-            for key, pattern in patterns.items():
-                if pattern.search(text_lower):
-                    if key.startswith("__alias__"):
-                        alias_name = key[len("__alias__"):]
-                        canonical = aliases.get(alias_name)
-                        if canonical:
-                            found_skills.add(canonical)
-                    else:
-                        found_skills.add(key)
-        else:
-            # Fallback: flatten and compile per-request (slow path)
-            all_skills = []
-            for category, skills in skills_master.items():
-                all_skills.extend(skills)
-            for skill in all_skills:
-                if skill in ("C++", "C#"):
-                    pat = re.escape(skill.lower())
-                else:
-                    pat = r"\b" + re.escape(skill.lower()) + r"\b"
-                if re.search(pat, text_lower):
-                    found_skills.add(skill)
+        found_skills = find_skills(text, skills_master)
 
         # Flatten for spaCy NLP matching below
         all_skills = []
@@ -344,6 +359,8 @@ class ResumeParser:
 
             # Check if any master skill appears in noun chunks or entities
             for skill in all_skills:
+                if skill in CASE_SENSITIVE_TERMS:
+                    continue
                 skill_lower = skill.lower()
                 if skill_lower in noun_chunks or skill_lower in entities:
                     found_skills.add(skill)

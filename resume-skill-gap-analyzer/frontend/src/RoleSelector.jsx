@@ -1,8 +1,17 @@
+import { useState } from "react";
+import { getRecruiterToken } from "./session";
+import RecruiterLogin from "./RecruiterLogin";
 import { useUserRole } from "./UserRoleContext";
 import "./cssFile/RoleSelector.css";
 
 function RoleSelector() {
   const { setUserRole } = useUserRole();
+  const [signingIn, setSigningIn] = useState(false);
+
+  const chooseRecruiter = () => {
+    if (getRecruiterToken()) setUserRole("recruiter");
+    else setSigningIn(true);
+  };
 
   return (
     <div className="role-selector-page">
@@ -17,7 +26,7 @@ function RoleSelector() {
           AI-Powered Recruiting Platform &mdash; Choose how you'd like to use SkillSync
         </p>
 
-        <div className="role-cards">
+        {signingIn ? <RecruiterLogin onBack={() => setSigningIn(false)} /> : <div className="role-cards">
           <button
             className="role-card role-card-candidate"
             onClick={() => setUserRole("candidate")}
@@ -43,7 +52,7 @@ function RoleSelector() {
 
           <button
             className="role-card role-card-recruiter"
-            onClick={() => setUserRole("recruiter")}
+            onClick={chooseRecruiter}
           >
             <div className="role-card-icon">
               <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -65,7 +74,7 @@ function RoleSelector() {
             </ul>
             <span className="role-card-cta">Continue as Recruiter</span>
           </button>
-        </div>
+        </div>}
       </div>
     </div>
   );

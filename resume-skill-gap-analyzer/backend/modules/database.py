@@ -20,14 +20,37 @@ from typing import Dict, List, Optional
 
 from loguru import logger
 
-DB_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-DB_PATH = os.path.join(DB_DIR, "recruiting.db")
+_LOCAL_DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+
+
+def resolve_db_path() -> str:
+    """
+    Pick where the database lives.
+
+    DATA_DIR wins, then Railway's attached volume, then the local data folder.
+    An unwritable folder falls back to the local one so the site still starts,
+    but that copy is lost on the next redeploy, hence the loud error.
+    """
+    wanted = os.getenv("DATA_DIR") or os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    if wanted:
+        try:
+            os.makedirs(wanted, exist_ok=True)
+            if os.access(wanted, os.W_OK | os.X_OK):
+                return os.path.join(wanted, "recruiting.db")
+        except OSError:
+            pass
+        logger.error(
+            f"[Database] Cannot write to {wanted}. Using temporary storage instead: "
+            "DATA WILL BE LOST ON REDEPLOY. On Railway, set RAILWAY_RUN_UID=0."
+        )
+    return os.path.join(_LOCAL_DATA_DIR, "recruiting.db")
 
 
 class Database:
     """SQLite database for candidate and analysis persistence."""
 
-    def __init__(self, db_path: str = DB_PATH) -> None:
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        db_path = db_path or resolve_db_path()
         self.db_path = db_path
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
 
@@ -155,6 +178,46 @@ class Database:
                 )
             """)
 
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS custom_roles (
+                    name TEXT PRIMARY KEY,
+                    role_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+            """)
+
+    # -----------------------------------------------------------------
+    #  Settings & custom roles
+    # -----------------------------------------------------------------
+    def get_or_create_setting(self, key: str, default: str) -> str:
+        """Return the stored value, saving `default` first if there is none."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)", (key, default)
+            )
+            return conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?", (key,)
+            ).fetchone()["value"]
+
+    def save_custom_role(self, name: str, role: Dict) -> None:
+        with self._connect() as conn:
+            conn.execute("""
+                INSERT INTO custom_roles (name, role_json, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    role_json = excluded.role_json, updated_at = excluded.updated_at
+            """, (name, json.dumps(role), time.time()))
+
+    def get_custom_roles(self) -> Dict[str, Dict]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT name, role_json FROM custom_roles").fetchall()
+            return {r["name"]: json.loads(r["role_json"]) for r in rows}
+
     # -----------------------------------------------------------------
     #  Candidate CRUD
     # -----------------------------------------------------------------
@@ -192,11 +255,13 @@ class Database:
             return None
 
     def get_all_candidates(self, limit: int = 100, offset: int = 0) -> List[Dict]:
+        """List candidates, newest first. Leaves out the full resume text."""
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM candidates ORDER BY created_at DESC LIMIT ? OFFSET ?",
-                (limit, offset),
-            ).fetchall()
+            rows = conn.execute("""
+                SELECT id, name, email, phone, education, github_username, github_url,
+                       linkedin_url, resume_filename, extracted_skills, created_at
+                FROM candidates ORDER BY created_at DESC LIMIT ? OFFSET ?
+            """, (limit, offset)).fetchall()
             results = []
             for row in rows:
                 d = dict(row)
@@ -274,13 +339,30 @@ class Database:
     def get_ranked_candidates(
         self, target_role: str, limit: int = 50
     ) -> List[Dict]:
+        """
+        Rank candidates by their latest analysis for a role.
+
+        Every upload creates a new candidate row, so rows sharing an email are
+        treated as one person here.
+        """
         with self._connect() as conn:
             rows = conn.execute("""
+                WITH latest AS (
+                    SELECT a.id, ROW_NUMBER() OVER (
+                        PARTITION BY COALESCE(NULLIF(LOWER(TRIM(c.email)), ''), '#' || c.id)
+                        ORDER BY a.analyzed_at DESC, a.id DESC
+                    ) AS age_rank
+                    FROM analyses a
+                    JOIN candidates c ON c.id = a.candidate_id
+                    WHERE a.target_role = ?
+                )
                 SELECT
                     c.id as candidate_id,
                     c.name,
                     c.email,
+                    c.phone,
                     c.github_username,
+                    c.linkedin_url,
                     c.education,
                     c.extracted_skills,
                     a.id as analysis_id,
@@ -290,10 +372,12 @@ class Database:
                     a.composite_score,
                     a.github_skills,
                     a.missing_skills,
+                    json_extract(a.report_json, '$.executive_summary.score_basis') as score_basis,
                     a.analyzed_at
-                FROM analyses a
+                FROM latest
+                JOIN analyses a ON a.id = latest.id
                 JOIN candidates c ON c.id = a.candidate_id
-                WHERE a.target_role = ?
+                WHERE latest.age_rank = 1
                 ORDER BY a.composite_score DESC, a.match_score DESC, a.confidence DESC
                 LIMIT ?
             """, (target_role, limit)).fetchall()
@@ -355,7 +439,10 @@ class Database:
                 SELECT
                     br.rank,
                     c.id as candidate_id, c.name, c.email, c.github_username,
-                    a.match_score, a.confidence, a.missing_skills
+                    c.resume_filename as filename, c.extracted_skills,
+                    a.id as analysis_id, a.match_score, a.gap_score, a.confidence,
+                    a.composite_score, a.github_skills, a.missing_skills,
+                    json_extract(a.report_json, '$.executive_summary.score_basis') as score_basis
                 FROM batch_results br
                 JOIN candidates c ON c.id = br.candidate_id
                 JOIN analyses a ON a.id = br.analysis_id
@@ -366,7 +453,10 @@ class Database:
             job["results"] = []
             for r in results:
                 d = dict(r)
-                d["missing_skills"] = json.loads(d["missing_skills"] or "[]")
+                d["missing_required"] = json.loads(d.pop("missing_skills") or "[]")
+                d["missing_count"] = len(d["missing_required"])
+                d["resume_skills_count"] = len(json.loads(d.pop("extracted_skills") or "[]"))
+                d["github_skills_count"] = len(json.loads(d.pop("github_skills") or "[]"))
                 job["results"].append(d)
             return job
 

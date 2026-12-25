@@ -2,7 +2,7 @@
 =============================================================================
  Groq LLM Integration Module
 =============================================================================
- Provides AI-powered analysis using Groq Cloud API with Llama 4 Scout.
+ Provides AI-powered analysis using the Groq Cloud API.
  All functions gracefully return None if GROQ_API_KEY is not set,
  allowing the app to work without LLM integration.
 
@@ -27,6 +27,7 @@
 import hashlib
 import json
 import os
+import threading
 import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional
@@ -37,17 +38,22 @@ from loguru import logger
 _client = None
 _available = False
 
-# Model fallback chain -- try primary first, then fallbacks
-MODELS = [
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
-]
+# Model fallback chain -- try primary first, then fallbacks.
+# Groq retires models often: set GROQ_MODELS (comma-separated) to change these
+# without editing code. See https://console.groq.com/docs/deprecations
+DEFAULT_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b"
+MODELS = [m.strip() for m in os.getenv("GROQ_MODELS", DEFAULT_MODELS).split(",") if m.strip()]
+
+# Models Groq said do not exist, and when we learned it, so that one analysis
+# does not ask for the same missing model eight times.
+_missing_models: Dict[str, float] = {}
+_MISSING_MODEL_TTL = 600
 
 # Simple LRU cache (max 100 entries)
 _cache: OrderedDict = OrderedDict()
 _CACHE_MAX = 100
 _CACHE_TTL = 3600  # 1 hour
+_cache_lock = threading.Lock()  # analyses run in worker threads
 
 
 def _get_client():
@@ -61,7 +67,7 @@ def _get_client():
         return None
     try:
         from groq import Groq
-        _client = Groq(api_key=api_key)
+        _client = Groq(api_key=api_key, timeout=45.0)
         _available = True
         logger.info("[GroqLLM] Client initialized with model fallback chain.")
         return _client
@@ -85,21 +91,22 @@ def _cache_key(system_prompt: str, user_prompt: str) -> str:
 
 def _cache_get(key: str) -> Optional[str]:
     """Get from cache if not expired."""
-    if key in _cache:
-        result, ts = _cache[key]
-        if time.time() - ts < _CACHE_TTL:
-            _cache.move_to_end(key)
-            return result
-        else:
+    with _cache_lock:
+        if key in _cache:
+            result, ts = _cache[key]
+            if time.time() - ts < _CACHE_TTL:
+                _cache.move_to_end(key)
+                return result
             del _cache[key]
     return None
 
 
 def _cache_set(key: str, value: str):
     """Store in cache with LRU eviction."""
-    _cache[key] = (value, time.time())
-    if len(_cache) > _CACHE_MAX:
-        _cache.popitem(last=False)
+    with _cache_lock:
+        _cache[key] = (value, time.time())
+        if len(_cache) > _CACHE_MAX:
+            _cache.popitem(last=False)
 
 
 def _validate_response(
@@ -147,7 +154,12 @@ def _llm_call(
             return cached
 
     # Try each model in fallback chain
-    for model_idx, model in enumerate(MODELS):
+    models = [m for m in MODELS
+              if time.time() - _missing_models.get(m, 0) > _MISSING_MODEL_TTL]
+    if not models:
+        logger.error(f"[GroqLLM] None of the configured models exist on Groq: {MODELS}")
+        return None
+    for model_idx, model in enumerate(models):
         # Retry loop with exponential backoff
         for attempt in range(3):
             try:
@@ -162,6 +174,9 @@ def _llm_call(
                 }
                 if json_mode:
                     kwargs["response_format"] = {"type": "json_object"}
+                if "gpt-oss" in model:
+                    # Reasoning counts towards the output limit, so keep it short.
+                    kwargs["reasoning_effort"] = "low"
                 response = client.chat.completions.create(**kwargs)
                 result = response.choices[0].message.content
 
@@ -175,6 +190,11 @@ def _llm_call(
 
             except Exception as e:
                 error_str = str(e).lower()
+                if any(kw in error_str for kw in [
+                    "model_not_found", "model_decommissioned", "decommissioned",
+                    "does not exist",
+                ]):
+                    _missing_models[model] = time.time()
                 is_transient = any(kw in error_str for kw in [
                     "rate_limit", "rate limit", "timeout", "503", "529",
                     "overloaded", "too many requests",
@@ -185,7 +205,7 @@ def _llm_call(
                     logger.warning(f"[GroqLLM] Transient error (attempt {attempt+1}/3), retrying in {wait}s: {e}")
                     time.sleep(wait)
                     continue
-                elif model_idx < len(MODELS) - 1:
+                elif model_idx < len(models) - 1:
                     logger.warning(f"[GroqLLM] Model {model} failed, trying fallback: {e}")
                     break  # Try next model
                 else:
@@ -697,103 +717,6 @@ def generate_jd_skills_extraction(
         return data
     except json.JSONDecodeError:
         logger.warning("[GroqLLM] Failed to parse JD skill extraction")
-        return None
-
-
-def analyze_code_quality_llm(
-    code: str,
-    language: str = "",
-    context: str = "general",
-    challenge_description: str = "",
-    filename: str = "",
-) -> Optional[Dict]:
-    """
-    Analyze source code for quality metrics using LLM.
-    Returns dict with scores for speed, complexity, flexibility, code_quality, best_practices.
-    """
-    if not is_available():
-        return None
-
-    if not code or not code.strip():
-        return None
-
-    code_trimmed = code[:15000]
-
-    challenge_ctx = ""
-    if challenge_description:
-        challenge_ctx = (
-            f"\n\nThe code was written to solve this problem:\n{challenge_description[:1500]}\n"
-            "Also evaluate correctness — does the code solve the stated problem?"
-        )
-
-    system_prompt = (
-        "You are an expert code reviewer and software quality analyst. "
-        "Analyze the provided source code and evaluate it on five quality dimensions. "
-        "Be specific — reference actual code patterns, function names, and line-level observations. "
-        "Return a JSON object with EXACTLY these keys:\n"
-        "'speed': {'score': <int 1-10>, 'notes': '<specific observations about algorithm efficiency>'}, "
-        "'complexity': {'score': <int 1-10>, 'notes': '<observations about code complexity, nesting, readability>'}, "
-        "'flexibility': {'score': <int 1-10>, 'notes': '<observations about modularity, extensibility, patterns>'}, "
-        "'code_quality': {'score': <int 1-10>, 'notes': '<observations about naming, docs, error handling>'}, "
-        "'best_practices': {'score': <int 1-10>, 'notes': '<observations about SOLID, DRY, separation of concerns>'}, "
-        "'overall_score': <float, weighted average of all 5 scores>, "
-        "'time_complexity': '<estimated Big-O time complexity>', "
-        "'space_complexity': '<estimated Big-O space complexity>', "
-        "'summary': '<2-3 sentence overall assessment>', "
-        "'detected_patterns': [<design patterns or algorithms identified>], "
-        "'improvement_suggestions': [<2-4 specific actionable improvements>]"
-    )
-
-    if challenge_description:
-        system_prompt += (
-            ", 'correctness': {'score': <int 1-10>, 'notes': '<does it solve the problem correctly?>'}"
-        )
-
-    user_prompt = (
-        f"Language: {language or 'Auto-detect'}\n"
-        f"Context: {context}\n"
-        f"{'Filename: ' + filename if filename else ''}"
-        f"{challenge_ctx}\n\n"
-        f"Code:\n```\n{code_trimmed}\n```"
-    )
-
-    result = _llm_call(
-        system_prompt, user_prompt,
-        json_mode=True, max_tokens=2048,
-        temperature=0.2, model_tier="reasoning",
-    )
-    if not result:
-        return None
-
-    try:
-        data = json.loads(result)
-        required = ["speed", "complexity", "flexibility", "code_quality", "best_practices"]
-        if not all(k in data for k in required):
-            logger.warning("[GroqLLM] Code quality response missing required keys")
-            return None
-
-        for dim in required:
-            if isinstance(data[dim], dict):
-                score = data[dim].get("score", 5)
-                data[dim]["score"] = max(1, min(10, int(score)))
-            else:
-                data[dim] = {"score": 5, "notes": "Unable to assess"}
-
-        dim_scores = [data[d]["score"] for d in required]
-        data["overall_score"] = round(sum(dim_scores) / len(dim_scores), 1)
-        data.setdefault("time_complexity", "Unknown")
-        data.setdefault("space_complexity", "Unknown")
-        data.setdefault("summary", "")
-        data.setdefault("detected_patterns", [])
-        data.setdefault("improvement_suggestions", [])
-        data["source"] = context
-        data["language"] = language or "Unknown"
-
-        logger.info(f"[GroqLLM] Code quality analysis — overall: {data['overall_score']}/10")
-        return data
-
-    except (json.JSONDecodeError, KeyError, TypeError) as e:
-        logger.warning(f"[GroqLLM] Failed to parse code quality response: {e}")
         return None
 
 

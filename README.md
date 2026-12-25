@@ -4,7 +4,7 @@ AI-assisted resume & GitHub profile analyzer that detects skill gaps relative to
 
 - Backend: FastAPI (Python) — resume parsing, GitHub analysis, ML models, report generation
 - Frontend: Vite + React — upload resumes, view results, compare candidates
-- Optional LLM features via Groq (Llama 4 Scout) for enhanced extraction, coaching, and interview prep
+- Optional LLM features via Groq for enhanced extraction, coaching, and interview prep
 - Docker + docker-compose for one-command local deployment
 
 ---
@@ -26,9 +26,9 @@ AI-assisted resume & GitHub profile analyzer that detects skill gaps relative to
 - 300+ skills master with alias/synonym resolution
 - 20 job role templates with required/desired skills
 - ML ensemble: Logistic Regression + Decision Tree for skill prediction & confidence
-- Optional LLM (Groq Llama 4 Scout) for advanced extraction, personalized coaching, and question generation
+- Optional LLM (Groq) for advanced extraction, personalized coaching, and question generation
 - Batch analysis, candidate comparison, PDF/CSV export
-- Docker-ready + deployment blueprints (Railway / Render)
+- Docker-ready, with a Railway setup
 
 ---
 
@@ -38,9 +38,9 @@ AI-assisted resume & GitHub profile analyzer that detects skill gaps relative to
 - Backend: FastAPI, Uvicorn
 - Frontend: Vite + React
 - ML / NLP: spaCy, scikit-learn (Logistic Regression + Decision Tree), HuggingFace dataset integration
-- Optional LLM: Groq Llama 4 Scout
+- Optional LLM: Groq (gpt-oss)
 - Persistence: SQLite (local)
-- Deployment: Docker & docker-compose, Railway & Render blueprints included
+- Deployment: Docker & docker-compose, Railway
 
 ---
 
@@ -123,9 +123,8 @@ source .venv/bin/activate
 pip install -r requirements.txt
 python -m spacy download en_core_web_sm
 
-# copy example env (if present) and edit
 cp .env.example .env
-# set GITHUB_TOKEN (optional) and GROQ_API_KEY (optional)
+# set RECRUITER_PASSWORD, GITHUB_TOKEN and GROQ_API_KEY
 
 uvicorn main:app --reload --port 8000
 ```
@@ -141,17 +140,18 @@ npm run dev
 
 ## Environment variables
 
-At minimum you can run the app without API keys, but these enable useful integrations:
+The app runs without any of these, but recruiter features stay locked until you set a password. All settings are listed in `backend/.env.example`.
 
+- RECRUITER_PASSWORD — unlocks batch analysis, candidates, rankings and the dashboard
 - GITHUB_TOKEN (optional) — GitHub API token increase rate limits for repo analysis
-- GROQ_API_KEY (optional) — enable Groq LLM features (Llama 4 Scout)
-- CORS_ORIGINS (optional) — comma-separated list; default `*`
+- GROQ_API_KEY (optional) — enable the AI features
+- CORS_ORIGINS (optional) — extra allowed origins, comma-separated
 
 ---
 
 ## Notable API endpoints (backend)
 
-- GET /               - health check
+- GET /health         — health check
 - POST /analyze       — analyze uploaded resume file
 - POST /analyze-text  — analyze raw resume text
 - POST /analyze-batch — analyze multiple resumes
@@ -165,7 +165,7 @@ At minimum you can run the app without API keys, but these enable useful integra
 
 ## ML & LLM notes
 
-- Ensemble: Logistic Regression (calibrated) + Decision Tree (max depth 4) — used together for probabilities and explainability.
+- Ensemble: Logistic Regression (calibrated) + Decision Tree (max depth 15) — used together for probabilities and explainability.
 - Skill gap scoring includes match percentage, per-skill status, and averaged confidence.
 - LLM features are optional and only enabled when GROQ_API_KEY is supplied; without it, the system uses deterministic parsing + ML.
 
@@ -181,8 +181,7 @@ At minimum you can run the app without API keys, but these enable useful integra
 
 ## Deployments & hosting
 
-- Railway: project includes a `railway.json` and recommended instructions to deploy frontend & backend as separate services.
-- Render: `render.yaml` blueprint included for one-click deploy on Render.
+- Railway: `railway.json` deploys frontend and backend as one service. See `resume-skill-gap-analyzer/README.md` for the settings and volume it needs.
 - Docker Compose: full local stack for development & testing.
 
 ---

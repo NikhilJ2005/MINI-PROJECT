@@ -1,18 +1,12 @@
-import { useState, useEffect, useCallback, createContext, useContext, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import "./cssFile/Toast.css";
 
 let toastCounter = 0;
 
-// Context-based toast system
-const ToastContext = createContext(null);
-
-export function useToast() {
-  return useContext(ToastContext);
-}
-
 // Imperative API for non-component code — uses a ref to the latest addToast
 const addToastRef = { current: null };
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function showToast(message, type = "success", duration = 3000) {
   if (addToastRef.current) {
     addToastRef.current({ id: ++toastCounter, message, type, duration });
@@ -54,12 +48,10 @@ export default function ToastContainer() {
   }, [addToast]);
 
   return (
-    <ToastContext.Provider value={addToast}>
-      <div className="toast-container">
-        {toasts.map((t) => (
-          <Toast key={t.id} toast={t} onRemove={removeToast} />
-        ))}
-      </div>
-    </ToastContext.Provider>
+    <div className="toast-container">
+      {toasts.map((t) => (
+        <Toast key={t.id} toast={t} onRemove={removeToast} />
+      ))}
+    </div>
   );
 }

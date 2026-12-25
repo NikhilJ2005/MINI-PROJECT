@@ -1,7 +1,8 @@
 import "./cssFile/App.css";
-import { useState, useCallback, useEffect, useRef, lazy, Suspense } from "react";
+import { useState, useCallback, useEffect, lazy, Suspense } from "react";
 import { useUserRole } from "./UserRoleContext";
-import { getVisibleTabs } from "./TabNav";
+import { apiJson } from "./api";
+import { getVisibleTabs } from "./tabs";
 import TabNav from "./TabNav";
 import RoleSelector from "./RoleSelector";
 import InputSection from "./InputSection";
@@ -25,24 +26,22 @@ const TabFallback = () => (
 
 function App() {
   const { userRole } = useUserRole();
+  // The key gives each role a fresh workspace, so nothing carries over on a switch.
+  return userRole ? <Workspace key={userRole} userRole={userRole} /> : <RoleSelector />;
+}
 
+function Workspace({ userRole }) {
+  const visibleTabs = getVisibleTabs(userRole);
   const [activeTab, setActiveTab] = useState(() => {
-    // Read userRole directly from localStorage so the initializer
-    // can pick up the correct per-role stored tab on first render.
-    const role = localStorage.getItem("userRole");
-    if (role) {
-      return localStorage.getItem(`activeTab_${role}`) || "analyze";
-    }
-    return "analyze";
+    const stored = localStorage.getItem(`activeTab_${userRole}`);
+    return visibleTabs.some((t) => t.id === stored) ? stored : "analyze";
   });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState(null);
   const [currentAnalysisId, setCurrentAnalysisId] = useState(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
-
-  // Track the last non-null role to detect actual role switches
-  const lastRoleRef = useRef(null);
+  const [codeRunnerEnabled, setCodeRunnerEnabled] = useState(false);
 
   // Dark mode state
   const [darkMode, setDarkMode] = useState(
@@ -59,52 +58,18 @@ function App() {
     setDarkMode((d) => !d);
   }, []);
 
-  // Persist activeTab per-role (candidate / recruiter get separate keys)
   useEffect(() => {
-    if (!userRole) return;
     localStorage.setItem(`activeTab_${userRole}`, activeTab);
   }, [activeTab, userRole]);
 
-  // Reset view state and restore per-role tab when switching roles
   useEffect(() => {
-    if (!userRole) return;
-    const stored = localStorage.getItem(`activeTab_${userRole}`);
-    setActiveTab(stored || "analyze");
-    setReport(null);
-    setCurrentAnalysisId(null);
-    setError("");
-    setLoading(false);
-  }, [userRole]);
-
-  // Reset view state when role actually switches (candidate ↔ recruiter)
-  useEffect(() => {
-    if (userRole) {
-      if (lastRoleRef.current !== null && lastRoleRef.current !== userRole) {
-        setActiveTab("analyze");
-        setReport(null);
-        setCurrentAnalysisId(null);
-        setError("");
-        setLoading(false);
-      }
-      lastRoleRef.current = userRole;
-    }
-  }, [userRole]);
-
-  // Guard: if current activeTab isn't visible for this role, reset to "analyze"
-  useEffect(() => {
-    if (userRole) {
-      const visible = getVisibleTabs(userRole);
-      const visibleIds = visible.map((t) => t.id);
-      if (!visibleIds.includes(activeTab)) {
-        setActiveTab("analyze");
-      }
-    }
-  }, [userRole, activeTab]);
+    apiJson("/config")
+      .then((config) => setCodeRunnerEnabled(config.code_runner_enabled))
+      .catch(() => {}); // the challenge just stays hidden
+  }, []);
 
   // Global keyboard shortcuts
   useEffect(() => {
-    if (!userRole) return;
-
     const visibleTabKeys = getVisibleTabs(userRole).map((t) => t.id);
 
     const handleKeyDown = (e) => {
@@ -161,11 +126,6 @@ function App() {
     setError("");
   }, []);
 
-  // Show role selector if no role chosen
-  if (!userRole) {
-    return <RoleSelector />;
-  }
-
   return (
     <>
       <TabNav
@@ -187,7 +147,7 @@ function App() {
                 />
               </ErrorBoundary>
             </section>
-            {error && <div className="error-message">{error}</div>}
+            {error && <div className="error-message" role="alert">{error}</div>}
             {loading && (
               <div className="loading-overlay">
                 <div className="spinner-container">
@@ -202,13 +162,9 @@ function App() {
                 <Results report={report} />
               </ErrorBoundary>
             )}
-            {report && userRole === "candidate" && (
+            {report && userRole === "candidate" && codeRunnerEnabled && (
               <ErrorBoundary>
-                <CodeChallenge
-                  targetRole={report.target_role}
-                  candidateId={report.candidate_id}
-                  analysisId={report.analysis_id}
-                />
+                <CodeChallenge />
               </ErrorBoundary>
             )}
           </>
@@ -246,7 +202,7 @@ function App() {
         <div className="container">
           <p>Automated Recruiting Platform &mdash; Powered by FastAPI, Scikit-learn &amp; spaCy</p>
           <p className="shortcuts-hint">
-            Shortcuts: Alt+1-{getVisibleTabs(userRole).length} tabs | Alt+N new | Alt+D dark mode | Esc clear
+            Shortcuts: Alt+1-{visibleTabs.length} tabs | Alt+N new | Alt+D dark mode | Esc clear
           </p>
         </div>
       </footer>

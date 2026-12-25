@@ -1,7 +1,10 @@
 import { useState, useEffect, memo } from "react";
 import "./cssFile/AnalysisHistory.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+import { analysisHeaders, apiJson } from "./api";
+import { showToast } from "./Toast";
+import { getMyAnalyses } from "./session";
+import { useUserRole } from "./UserRoleContext";
 
 function groupByDate(analyses) {
   const now = new Date();
@@ -36,39 +39,29 @@ const AnalysisHistory = memo(function AnalysisHistory({
   onSelect,
   onNewAnalysis,
 }) {
-  const [analyses, setAnalyses] = useState([]);
+  const { userRole } = useUserRole();
+  const isRecruiter = userRole === "recruiter";
+  // Candidates see only what this browser analyzed; recruiters see everyone.
+  const [analyses, setAnalyses] = useState(() => (isRecruiter ? [] : getMyAnalyses()));
   const [loadingId, setLoadingId] = useState(null);
-  const [fetchError, setFetchError] = useState(false);
+  const [fetchError, setFetchError] = useState("");
   const [search, setSearch] = useState("");
 
   useEffect(() => {
-    fetchHistory();
-  }, [refreshKey]);
+    if (!isRecruiter) return;
+    apiJson("/analysis-history?limit=50")
+      .then((data) => { setAnalyses(data.analyses || []); setFetchError(""); })
+      .catch((err) => setFetchError(err.message));
+  }, [refreshKey, isRecruiter]);
 
-  async function fetchHistory() {
-    try {
-      const res = await fetch(`${API_BASE_URL}/analysis-history?limit=50`);
-      if (res.ok) {
-        const data = await res.json();
-        setAnalyses(data.analyses || []);
-        setFetchError(false);
-      }
-    } catch {
-      setFetchError(true);
-    }
-  }
-
-  async function handleSelect(analysisId) {
+  async function handleSelect({ analysis_id: analysisId, access_token: token }) {
     if (loadingId) return;
     setLoadingId(analysisId);
     try {
-      const res = await fetch(`${API_BASE_URL}/analysis/${analysisId}`);
-      if (res.ok) {
-        const report = await res.json();
-        onSelect(report, analysisId);
-      }
+      const report = await apiJson(`/analysis/${analysisId}`, { headers: analysisHeaders(token) });
+      onSelect(report, analysisId);
     } catch (err) {
-      console.error("Failed to load analysis:", err);
+      showToast(err.message, "error");
     } finally {
       setLoadingId(null);
     }
@@ -119,7 +112,7 @@ const AnalysisHistory = memo(function AnalysisHistory({
       </div>
 
       {fetchError ? (
-        <p className="history-empty">Could not load history. Please check your connection.</p>
+        <p className="history-empty">{fetchError}</p>
       ) : analyses.length === 0 ? (
         <p className="history-empty">No analyses yet. Run your first analysis to see it here.</p>
       ) : filtered.length === 0 ? (
@@ -137,10 +130,10 @@ const AnalysisHistory = memo(function AnalysisHistory({
                   <div
                     key={a.analysis_id}
                     className={`history-card ${activeAnalysisId === a.analysis_id ? "active" : ""} ${loadingId === a.analysis_id ? "loading" : ""}`}
-                    onClick={() => handleSelect(a.analysis_id)}
+                    onClick={() => handleSelect(a)}
                     role="button"
                     tabIndex={0}
-                    onKeyDown={(e) => e.key === "Enter" && handleSelect(a.analysis_id)}
+                    onKeyDown={(e) => e.key === "Enter" && handleSelect(a)}
                   >
                     <div className="history-card-top">
                       <span className="history-card-name">

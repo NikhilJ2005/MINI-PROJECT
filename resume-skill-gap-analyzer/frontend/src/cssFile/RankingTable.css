@@ -113,3 +113,13 @@
   padding: var(--space-10);
   font-size: 0.95rem;
 }
+
+.resume-only-tag {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.45rem;
+  background: var(--color-claimed-bg);
+  color: #713f12;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}

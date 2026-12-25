@@ -1,4 +1,5 @@
 import { memo, useRef, useCallback } from "react";
+import { analysisHeaders, apiFetch } from "./api";
 import { useUserRole } from "./UserRoleContext";
 import ScoreCard from "./ScoreCard";
 import Summary from "./Summary";
@@ -12,7 +13,6 @@ import Papa from "papaparse";
 import "./cssFile/Results.css";
 
 const Results = memo(function Results({ report }) {
-    if (!report) return null;
     const { userRole } = useUserRole();
     const isCandidate = userRole === "candidate";
     const isRecruiter = userRole === "recruiter";
@@ -20,8 +20,6 @@ const Results = memo(function Results({ report }) {
     const git_insights = report.github_insights || {};
     const maxLang = git_insights?.top_languages?.[0]?.bytes || 1;
     const resultsRef = useRef(null);
-
-    const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
 
     // --- PDF Export (server-side for large reports, client-side fallback) ---
     const handleExportPDF = useCallback(async () => {
@@ -31,20 +29,19 @@ const Results = memo(function Results({ report }) {
         if (analysisId) {
             try {
                 showToast("Generating PDF on server...", "info");
-                const res = await fetch(`${API_BASE_URL}/export/pdf/${analysisId}`);
-                if (res.ok) {
-                    const blob = await res.blob();
-                    const url = URL.createObjectURL(blob);
-                    const link = document.createElement("a");
-                    link.href = url;
-                    const name = report.candidate_info?.name || "Candidate";
-                    const role = report.target_role || "Role";
-                    link.download = `Report_${name}_${role}.pdf`;
-                    link.click();
-                    setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    showToast("PDF downloaded!", "success");
-                    return;
-                }
+                const res = await apiFetch(`/export/pdf/${analysisId}`, {
+                    headers: analysisHeaders(report.access_token),
+                });
+                const url = URL.createObjectURL(await res.blob());
+                const link = document.createElement("a");
+                link.href = url;
+                const name = report.candidate_info?.name || "Candidate";
+                const role = report.target_role || "Role";
+                link.download = `Report_${name}_${role}.pdf`;
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showToast("PDF downloaded!", "success");
+                return;
             } catch (err) {
                 console.warn("Server PDF failed, falling back to client-side:", err);
             }
@@ -111,7 +108,7 @@ const Results = memo(function Results({ report }) {
             Category: s.category || "required",
         }));
 
-        let csv = Papa.unparse(skillRows);
+        let csv = Papa.unparse(skillRows, { escapeFormulae: true });
 
         // Executive Summary section
         const es = report.executive_summary;
@@ -124,7 +121,7 @@ const Results = memo(function Results({ report }) {
                 "Resume Skills": es.total_resume_skills,
                 "GitHub Skills": es.total_github_skills,
                 "Missing Critical": es.missing_critical_skills,
-            }]);
+            }], { escapeFormulae: true });
         }
 
         // Recommendations section
@@ -138,7 +135,7 @@ const Results = memo(function Results({ report }) {
                 Difficulty: r.difficulty || "",
                 "Estimated Time": r.estimated_time || "",
                 "Resource Hint": r.resource_hint || "",
-            })));
+            })), { escapeFormulae: true });
         }
 
         // AI Credibility section
@@ -149,7 +146,7 @@ const Results = memo(function Results({ report }) {
                 "Credibility Score": cred.overall_credibility_score != null ? `${cred.overall_credibility_score}/10` : "N/A",
                 "Verified Skills": (cred.verified_skills || []).join("; "),
                 "Questionable Skills": (cred.questionable_skills || []).join("; "),
-            }]);
+            }], { escapeFormulae: true });
         }
 
         // Culture Fit section
@@ -160,7 +157,7 @@ const Results = memo(function Results({ report }) {
                 "Soft Skills": (culture.soft_skills || []).join("; "),
                 "Communication Score": culture.communication_score != null ? `${culture.communication_score}/10` : "N/A",
                 "Team Fit": culture.team_fit_notes || "",
-            }]);
+            }], { escapeFormulae: true });
         }
 
         const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -194,6 +191,11 @@ const Results = memo(function Results({ report }) {
                     <div className="report-timestamp">
                         Report generated: {new Date(report.generated_at).toLocaleString()}
                     </div>
+                )}
+                {report.warnings?.length > 0 && (
+                    <ul className="report-warnings">
+                        {report.warnings.map((text) => <li key={text}>{text}</li>)}
+                    </ul>
                 )}
                 <ScoreCard report={report} />
                 {report.executive_summary && <Summary summary={report.executive_summary} />}
@@ -261,14 +263,14 @@ const Results = memo(function Results({ report }) {
                             <div className="ml-grid ml-grid-3">
                                 <div className="ml-metric">
                                     <div className="metric-value">{ml_insights.lr_accuracy}%</div>
-                                    <div className="metric-label">Logistic Regression</div>
+                                    <div className="metric-label">Logistic Regression: agreement with training rules</div>
                                 </div>
                                 <div className="ml-metric">
                                     <div className="metric-value">{ml_insights.dt_accuracy}%</div>
-                                    <div className="metric-label">Decision Tree</div>
+                                    <div className="metric-label">Decision Tree: agreement with training rules</div>
                                 </div>
                                 <div className="ml-metric">
-                                    <div className="metric-value">{ml_insights.feature_names?.length ?? 11}</div>
+                                    <div className="metric-value">{Object.keys(ml_insights.feature_importance?.dt_importance || {}).length || 13}</div>
                                     <div className="metric-label">Features Used</div>
                                 </div>
                             </div>

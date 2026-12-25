@@ -158,7 +158,7 @@ def analyze_code_quality(
     result = _llm_call(
         system_prompt, user_prompt,
         json_mode=True, max_tokens=2048,
-        temperature=0.2, model_tier="reasoning",
+        temperature=0.2,
     )
     if not result:
         return None

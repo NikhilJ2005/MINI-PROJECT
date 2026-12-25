@@ -5,7 +5,7 @@ import {
 } from "recharts";
 import "./cssFile/DashboardStats.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+import { apiJson } from "./api";
 
 const SCORE_COLORS = ["#16a34a", "#eab308", "#ea580c", "#ef4444"];
 const SCORE_LABELS = ["Excellent (75-100)", "Good (50-74)", "Fair (25-49)", "Poor (0-24)"];
@@ -35,13 +35,12 @@ function DashboardStats() {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const [dashRes, metricsRes] = await Promise.all([
-          fetch(`${API_BASE_URL}/dashboard`),
-          fetch(`${API_BASE_URL}/model-metrics`),
+        const [dashboard, modelMetrics] = await Promise.all([
+          apiJson("/dashboard"),
+          apiJson("/model-metrics").catch(() => null),
         ]);
-        if (!dashRes.ok) throw new Error("Failed to load dashboard");
-        setStats(await dashRes.json());
-        if (metricsRes.ok) setMetrics(await metricsRes.json());
+        setStats(dashboard);
+        setMetrics(modelMetrics);
       } catch (err) {
         setError(err.message);
       } finally {
@@ -238,7 +237,7 @@ function DashboardStats() {
               {/* ML Model Performance (compact) */}
               {metrics && (
                 <div className="dashboard-section">
-                  <h3>ML Model Performance</h3>
+                  <h3 title="Training labels come from hand-written rules, not real hiring results">ML Agreement with Training Rules</h3>
                   <div className="ml-compact-grid">
                     <div className="ml-compact-card">
                       <div className="ml-compact-value">{metrics.lr_accuracy != null ? `${metrics.lr_accuracy}%` : "N/A"}</div>

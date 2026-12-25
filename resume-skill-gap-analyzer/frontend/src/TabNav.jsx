@@ -1,20 +1,6 @@
 import { useUserRole } from "./UserRoleContext";
+import { getVisibleTabs } from "./tabs";
 import "./cssFile/TabNav.css";
-
-const ALL_TABS = [
-  { id: "analyze", label: "Analyze", icon: "\uD83D\uDD0D", roles: ["candidate", "recruiter"] },
-  { id: "batch", label: "Batch", icon: "\uD83D\uDCC2", roles: ["recruiter"] },
-  { id: "candidates", label: "Candidates", icon: "\uD83D\uDC65", roles: ["recruiter"] },
-  { id: "rankings", label: "Rankings", icon: "\uD83C\uDFC6", roles: ["recruiter"] },
-  { id: "compare", label: "Compare", icon: "\u2696\uFE0F", roles: ["recruiter"] },
-  { id: "jd-parser", label: "JD Parser", icon: "\uD83D\uDCCB", roles: ["candidate", "recruiter"] },
-  { id: "dashboard", label: "Dashboard", icon: "\uD83D\uDCCA", roles: ["candidate", "recruiter"] },
-  { id: "history", label: "History", icon: "\uD83D\uDD52", roles: ["candidate", "recruiter"] },
-];
-
-export function getVisibleTabs(role) {
-  return ALL_TABS.filter((tab) => tab.roles.includes(role));
-}
 
 function TabNav({ activeTab, onTabChange, darkMode, toggleDarkMode }) {
   const { userRole, switchRole } = useUserRole();
@@ -33,13 +19,13 @@ function TabNav({ activeTab, onTabChange, darkMode, toggleDarkMode }) {
             <span className={`role-badge role-badge-${userRole}`}>
               {userRole === "candidate" ? "Candidate" : "Recruiter"}
             </span>
-            <button className="switch-role-btn" onClick={switchRole} title="Switch Role">
+            <button className="switch-role-btn" onClick={switchRole} title={userRole === "recruiter" ? "Sign out" : "Switch Role"}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
                 <polyline points="16 17 21 12 16 7" />
                 <line x1="21" y1="12" x2="9" y2="12" />
               </svg>
-              Switch
+              {userRole === "recruiter" ? "Sign out" : "Switch"}
             </button>
             <button
               className="theme-toggle-btn"

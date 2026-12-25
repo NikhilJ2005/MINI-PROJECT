@@ -1,9 +1,12 @@
 import { useState } from "react";
 import "./cssFile/JDParser.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+import { apiJson } from "./api";
+import { saveMyRole } from "./session";
+import { useUserRole } from "./UserRoleContext";
 
 function JDParser() {
+  const { userRole } = useUserRole();
   const [description, setDescription] = useState("");
   const [roleName, setRoleName] = useState("");
   const [result, setResult] = useState(null);
@@ -19,16 +22,17 @@ function JDParser() {
     setResult(null);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/parse-job-description`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description, role_name: roleName }),
+      const parsed = await apiJson("/parse-job-description", {
+        json: { description, role_name: roleName },
       });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.detail || "Parsing failed");
+      const savedHere = userRole === "candidate" && parsed.required_skills.length > 0;
+      if (savedHere) {
+        saveMyRole(parsed.role_name, {
+          required_skills: parsed.required_skills,
+          nice_to_have: parsed.nice_to_have,
+        });
       }
-      setResult(await res.json());
+      setResult({ ...parsed, saved_here: savedHere });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -76,8 +80,10 @@ function JDParser() {
         <div className="jd-results">
           <h3>{result.role_name}</h3>
           <p className="skills-found">{result.total_skills_found} skills extracted</p>
-          {result.added_to_roles && (
-            <p className="added-notice">This role has been added and is now available for analysis!</p>
+          {(result.added_to_roles || result.saved_here) && (
+            <p className="added-notice">{result.saved_here
+              ? "Saved in this browser. Pick it as your target role on the Analyze tab."
+              : "This role has been added and is now available for analysis!"}</p>
           )}
 
           <div className="skills-columns">

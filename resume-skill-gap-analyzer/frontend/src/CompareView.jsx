@@ -4,7 +4,7 @@ import NotAuthorized from "./NotAuthorized";
 import Role from "./Role";
 import "./cssFile/CompareView.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+import { apiJson } from "./api";
 
 function CompareView() {
   const { userRole } = useUserRole();
@@ -18,14 +18,10 @@ function CompareView() {
   useEffect(() => {
     const fetchCandidates = async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/candidates?limit=100`);
-        if (res.ok) {
-          const data = await res.json();
-          setCandidates(data.candidates);
-        }
+        setCandidates((await apiJson("/candidates?limit=100")).candidates);
       } catch (err) {
         console.error("Failed to load candidates:", err);
-        setError("Failed to load candidates list.");
+        setError(err.message);
       }
     };
     fetchCandidates();
@@ -48,16 +44,9 @@ function CompareView() {
     setComparison(null);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/compare`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ candidate_ids: selectedIds, target_role: targetRole }),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.detail || "Comparison failed");
-      }
-      setComparison(await res.json());
+      setComparison(await apiJson("/compare", {
+        json: { candidate_ids: selectedIds, target_role: targetRole },
+      }));
     } catch (err) {
       setError(err.message);
     } finally {

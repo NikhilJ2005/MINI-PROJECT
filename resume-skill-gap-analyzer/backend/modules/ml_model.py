@@ -98,7 +98,7 @@ class SkillGapMLModel:
         self.is_trained = False
         self.metrics: Dict = {}
         self.dataset_source = "not trained yet"
-        self.model_save_path = Path("./models_saved")
+        self.model_save_path = Path(__file__).resolve().parent.parent / "models_saved"
         self.model_save_path.mkdir(exist_ok=True)
 
         # Accuracy fields used by report_generator
@@ -311,14 +311,13 @@ class SkillGapMLModel:
             "lr_explanation": (
                 "Logistic Regression calculates the probability "
                 "a skill is genuinely present (0% to 100%) based "
-                "on resume claims, GitHub evidence, and 8 continuous "
+                "on resume claims, GitHub evidence, and 10 other "
                 "profile-level signals including skill rarity and "
-                "profile consistency. Outputs a calibrated confidence "
-                "score via StandardScaler normalization."
+                "profile consistency."
             ),
             "dt_explanation": (
                 "Decision Tree builds IF/THEN rules from data using "
-                "11 features. Example: IF skill in GitHub AND "
+                "13 features. Example: IF skill in GitHub AND "
                 "category_match_score > 0.5 AND profile_consistency > 0.4 "
                 "THEN confidence=99%. Fully explainable -- you can "
                 "trace exactly why each decision was made."
@@ -326,16 +325,17 @@ class SkillGapMLModel:
             "ensemble_explanation": (
                 f"Final score = {int(LR_WEIGHT*100)}% LR + "
                 f"{int(DT_WEIGHT*100)}% DT. "
-                "LR provides calibrated probabilities while DT "
+                "LR gives smooth probabilities while DT "
                 "captures non-linear feature interactions. Together "
                 "they reduce individual errors."
             ),
             "training_explanation": (
-                "Models trained on real HuggingFace resume/job datasets + "
-                "synthetic augmentation for comprehensive coverage. "
+                "Models trained on HuggingFace resume data and simulated "
+                "candidates. The training labels come from hand-written rules, "
+                "so the accuracy shows how well the models learned those rules, "
+                "not how well they predict real hiring results. "
                 f"Features used: {', '.join(self.FEATURE_NAMES)}. "
-                "class_weight='balanced' handles imbalanced datasets. "
-                "Cross-validation ensures honest accuracy reporting."
+                "class_weight='balanced' handles imbalanced datasets."
             ),
             "metrics": self.metrics,
             "feature_names": self.FEATURE_NAMES,

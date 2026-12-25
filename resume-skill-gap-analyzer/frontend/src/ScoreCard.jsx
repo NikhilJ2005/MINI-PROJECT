@@ -19,7 +19,9 @@ function ScoreCard({ report }) {
             {candidateName && (
                 <h1 className="candidate-name">{candidateName}</h1>
             )}
-            <h2 className="section-title">Match Score</h2>
+            <h2 className="section-title">
+                Match Score{report?.executive_summary?.score_basis === "resume_only" && " (resume only)"}
+            </h2>
             <div className="score-display">
                 <div className="score-circle" style={{ borderColor: colour }}>
                     <span className="score-value" style={{ color:colour }}>

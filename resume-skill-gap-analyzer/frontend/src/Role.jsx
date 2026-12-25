@@ -1,8 +1,12 @@
 import { useState, useEffect } from "react";
+import { apiJson } from "./api";
+import { getMyRoles } from "./session";
+import { useUserRole } from "./UserRoleContext";
 import "./cssFile/Role.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
 function Role({onTargetSet}) {
+    const { userRole } = useUserRole();
+    const myRoles = userRole === "candidate" ? Object.keys(getMyRoles()) : [];
     const [jobRoles, setJobRoles] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
@@ -10,15 +14,10 @@ function Role({onTargetSet}) {
     useEffect(() => {
         const fetchJobRoles = async () => {
             try {
-                const response = await fetch(`${API_BASE_URL}/job-roles`);
-                if (!response.ok) {
-                    throw new Error(`Server error: ${response.status}`);
-                }
-                const data = await response.json();
-                setJobRoles(data.job_roles);
+                setJobRoles((await apiJson("/job-roles")).job_roles);
             } catch (err) {
                 console.error("Failed to fetch job roles:", err);
-                setError("Cannot connect to the API. Make sure the backend is running.");
+                setError("Could not load roles. Please refresh the page.");
             } finally {
                 setLoading(false);
             }
@@ -40,8 +39,11 @@ function Role({onTargetSet}) {
                     {!loading && !error && (
                         <>
                             <option value="">Select a target role...</option>
-                            {jobRoles.map((role, index) => (
-                                <option key={index} value={role.name}>
+                            {myRoles.map((name) => (
+                                <option key={`mine-${name}`} value={name}>{name} (yours)</option>
+                            ))}
+                            {jobRoles.map((role) => (
+                                <option key={role.name} value={role.name}>
                                     {role.name}
                                 </option>
                             ))}

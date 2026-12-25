@@ -808,3 +808,15 @@ h4 {
 [data-theme="dark"] .rolefit-growth li {
   color: #fbbf24;
 }
+
+/* Notes about what limits a report */
+.report-warnings {
+  margin: 0 0 1.5rem;
+  padding: 0.9rem 1.1rem;
+  list-style: none;
+  text-align: center;
+  background: var(--color-claimed-bg);
+  color: #713f12;
+  border-radius: 10px;
+  line-height: 1.5;
+}

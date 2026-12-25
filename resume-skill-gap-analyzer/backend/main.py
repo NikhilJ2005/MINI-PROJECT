@@ -17,24 +17,37 @@
 =============================================================================
 """
 
+import asyncio
+import io
 import json
 import os
 import re
+import secrets
+import textwrap
 import time
 from contextlib import asynccontextmanager
 from typing import Dict, List, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
-from pydantic import BaseModel, Field
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from pydantic import BaseModel, Field, ValidationError
+from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
+# Settings are read when the modules below load, so .env has to come first.
+load_dotenv()
+
 # Import all pipeline modules
-from modules.resume_parser import ResumeParser, compile_skill_patterns, set_compiled_patterns, get_compiled_patterns, set_flat_skills, set_skill_aliases
+from modules.auth import AuthService
+from modules.config import UNSAFE_CODE_RUNNER_ENABLED
+from modules.resume_parser import (
+    ResumeParser, compile_skill_patterns, find_skills, set_compiled_patterns,
+    set_flat_skills, set_skill_aliases,
+)
 from modules.github_analyzer import GitHubAnalyzer
 from modules.feature_engineering import FeatureEngineer
 from modules.ml_model import SkillGapMLModel
@@ -53,7 +66,6 @@ from modules.groq_llm import (
     generate_culture_fit_analysis,
     generate_skill_credibility_assessment,
     generate_role_fit_narrative,
-    analyze_code_quality_llm,
 )
 from modules.code_quality_analyzer import (
     analyze_code_quality,
@@ -70,12 +82,27 @@ from data.dataset_loader import DatasetLoader
 # ---------------------------------------------------------------------------
 #  Load Environment Variables
 # ---------------------------------------------------------------------------
-load_dotenv()
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 
+RECRUITER_PASSWORD = os.getenv("RECRUITER_PASSWORD", "")
+ON_RAILWAY = bool(os.getenv("RAILWAY_ENVIRONMENT_NAME") or os.getenv("RAILWAY_ENVIRONMENT"))
+
+
+def client_ip(request: Request) -> str:
+    """
+    The visitor's address, for rate limiting.
+
+    Behind Railway every request comes from its proxy, which puts the visitor in
+    X-Real-IP. Elsewhere that header could be faked, so it is ignored.
+    """
+    if ON_RAILWAY:
+        return request.headers.get("x-real-ip") or get_remote_address(request)
+    return get_remote_address(request)
+
+
 # Rate limiter
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=client_ip)
 
 # ---------------------------------------------------------------------------
 #  Application State — all pipeline components in one place
@@ -84,6 +111,8 @@ class AppState:
     """Holds all pipeline components. Initialized once at startup."""
     def __init__(self):
         self.job_roles_data: Dict = {}
+        self.builtin_roles: frozenset = frozenset()
+        self.auth: AuthService = None                    # type: ignore
         self.skills_master: Dict[str, List[str]] = {}
         self.resume_parser: ResumeParser = None          # type: ignore
         self.github_analyzer: GitHubAnalyzer = None      # type: ignore
@@ -152,6 +181,19 @@ async def lifespan(app: FastAPI):
     state.dataset_loader = DatasetLoader()
     state.db = Database()
 
+    # Roles recruiters created earlier. Built-in roles always win a name clash.
+    state.builtin_roles = frozenset(state.job_roles_data)
+    state.job_roles_data = {**state.db.get_custom_roles(), **state.job_roles_data}
+
+    secret = os.getenv("SECRET_KEY") or state.db.get_or_create_setting(
+        "secret_key", secrets.token_urlsafe(32)
+    )
+    state.auth = AuthService(secret, RECRUITER_PASSWORD)
+    if not state.auth.login_enabled:
+        logger.warning("[Security] RECRUITER_PASSWORD is not set, so recruiter features are locked.")
+    if UNSAFE_CODE_RUNNER_ENABLED:
+        logger.warning("[Security] The code runner is ON. Submitted code can read this server's secrets.")
+
     # Load saved models or train fresh
     models_loaded = state.ml_model.load_models()
     if not models_loaded:
@@ -187,7 +229,54 @@ app = FastAPI(
 )
 
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    return JSONResponse(
+        {"detail": "Too many requests. Please wait a minute and try again."}, status_code=429
+    )
+
+
+# ---------------------------------------------------------------------------
+#  Access control
+# ---------------------------------------------------------------------------
+def is_recruiter(authorization: str = Header("")) -> bool:
+    scheme, _, token = authorization.partition(" ")
+    return scheme.lower() == "bearer" and state.auth.is_recruiter(token)
+
+
+def require_recruiter(recruiter: bool = Depends(is_recruiter)) -> None:
+    if not recruiter:
+        raise HTTPException(401, "Please sign in as a recruiter.")
+
+
+def require_analysis_access(
+    analysis_id: int,
+    recruiter: bool = Depends(is_recruiter),
+    authorization: str = Header(""),
+    x_analysis_token: str = Header(""),
+) -> bool:
+    """Allow recruiters, or the candidate holding this analysis's token."""
+    if not recruiter and not state.auth.can_open_analysis(analysis_id, x_analysis_token):
+        if authorization:
+            raise HTTPException(401, "Please sign in as a recruiter.")
+        # Same answer as a missing analysis, so IDs can't be probed.
+        raise HTTPException(404, "Analysis not found.")
+    return recruiter
+
+
+# Written about the candidate for the hiring team, so never sent to the candidate.
+RECRUITER_ONLY_SECTIONS = (
+    "ai_candidate_summary", "ai_skill_credibility", "ai_role_fit_narrative", "ai_culture_fit",
+)
+
+
+def visible_report(report: Dict, recruiter: bool) -> Dict:
+    if recruiter:
+        return report
+    return {k: v for k, v in report.items() if k not in RECRUITER_ONLY_SECTIONS}
+
 
 # CORS — allow Railway domain + any env-configured origins
 _default_origins = [
@@ -209,7 +298,7 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+    allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-Analysis-Token"],
     expose_headers=["Content-Disposition"],
 )
 
@@ -225,11 +314,11 @@ async def add_security_headers(request, call_next):
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: https:; "
-        "connect-src 'self' https://api.github.com https://google.serper.dev; "
-        "frame-ancestors 'none'; "
-        "upgrade-insecure-requests"
+        "connect-src 'self'; "
+        "frame-ancestors 'none'"
     )
     return response
 
@@ -237,10 +326,20 @@ async def add_security_headers(request, call_next):
 # ---------------------------------------------------------------------------
 #  Pydantic Models
 # ---------------------------------------------------------------------------
+class LoginRequest(BaseModel):
+    password: str = Field(max_length=500)
+
+
+class CustomRole(BaseModel):
+    required_skills: List[str] = Field(max_length=200)
+    nice_to_have: List[str] = Field(default=[], max_length=200)
+
+
 class TextAnalyzeRequest(BaseModel):
     resume_text: str = Field(max_length=500_000)
-    github_username: str = Field(max_length=39)
+    github_username: str = Field(default="", max_length=39)
     target_role: str = Field(max_length=200)
+    custom_role: str = Field(default="", max_length=20_000)
 
 
 class CompareRequest(BaseModel):
@@ -263,14 +362,16 @@ async def _run_single_analysis(
     target_role: str,
     personal_info: Dict = None,
     filename: str = "",
+    role_data: Dict = None,
 ) -> Dict:
     """Run the full pipeline for a single candidate. Returns report + metadata."""
+    role_data = role_data or state.job_roles_data[target_role]
 
     # GitHub analysis — auto-detect username from resume if not provided
     if not github_username and personal_info and personal_info.get("github_username"):
         github_username = personal_info["github_username"]
 
-    github_result = {"demonstrated_skills": [], "repos_analyzed": 0,
+    github_result = {"status": "not_provided", "demonstrated_skills": [], "repos_analyzed": 0,
                      "raw_languages": {}, "raw_topics": [],
                      "commit_activity": {}, "error": "No GitHub username provided"}
     demonstrated_skills = []
@@ -280,6 +381,7 @@ async def _run_single_analysis(
     if github_username and not _gh_user_re.match(github_username):
         logger.warning(f"[Security] Invalid GitHub username format, skipping: {github_username!r}")
         github_username = ""
+        github_result.update(status="not_found", error="That is not a valid GitHub username")
 
     if github_username:
         try:
@@ -288,8 +390,56 @@ async def _run_single_analysis(
             )
             demonstrated_skills = github_result["demonstrated_skills"]
         except Exception as e:
-            github_result["error"] = str(e)
+            logger.exception(f"GitHub analysis failed: {e}")
+            github_result.update(status="unavailable", error="GitHub analysis failed")
 
+    # The rest is blocking (ML and AI calls), so keep it off the event loop.
+    return await asyncio.to_thread(
+        _build_report, resume_text, claimed_skills, demonstrated_skills, github_username,
+        github_result, role_data, target_role, personal_info, filename,
+    )
+
+
+def _analysis_warnings(github_result: Dict, ai_failed: bool) -> List[str]:
+    """Plain-language notes about anything that limits how far to trust a report."""
+    warnings = []
+    status = github_result.get("status")
+    if status == "unavailable":
+        warnings.append(
+            "GitHub could not be checked right now, so this score is based on the resume "
+            "alone. Run the analysis again later for a verified score."
+        )
+    elif status == "not_found":
+        warnings.append(
+            "That GitHub profile was not found, so no skills could be verified. "
+            "Unverified resume skills count for 40%."
+        )
+    elif status == "not_provided":
+        warnings.append(
+            "No GitHub username was given, so no skills could be verified. "
+            "Unverified resume skills count for 40%."
+        )
+    elif github_result.get("partial"):
+        warnings.append(
+            "GitHub limited our requests part-way through, so some GitHub skills may be missing."
+        )
+    if ai_failed:
+        warnings.append("The AI sections could not be generated this time.")
+    return warnings
+
+
+def _build_report(
+    resume_text: str,
+    claimed_skills: List[str],
+    demonstrated_skills: List[str],
+    github_username: str,
+    github_result: Dict,
+    role_data: Dict,
+    target_role: str,
+    personal_info: Optional[Dict],
+    filename: str,
+) -> Dict:
+    """Score the candidate and build the report. Blocking: call it from a thread."""
     # LLM-enhanced skill extraction (if Groq is available)
     if groq_available():
         try:
@@ -304,9 +454,6 @@ async def _run_single_analysis(
             logger.warning(f"[GroqLLM] Skill extraction failed (non-critical): {e}")
 
     # Feature engineering
-    role_data = state.job_roles_data.get(target_role)
-    if not role_data:
-        raise ValueError(f"Unknown target role: '{target_role}'")
     skill_matrix = state.feature_engineer.create_skill_matrix(
         claimed_skills,
         demonstrated_skills,
@@ -330,11 +477,12 @@ async def _run_single_analysis(
         claimed_skills=claimed_skills,
         demonstrated_skills=demonstrated_skills,
         target_role=target_role,
-        job_roles_data=state.job_roles_data,
+        job_roles_data={target_role: role_data},
         ml_predictions=predictions,
         probabilities=ensemble_probabilities,
         skill_matrix=skill_matrix,
         code_quality_score=cq_score,
+        github_checked=github_result.get("status") != "unavailable",
     )
 
     # Report
@@ -449,6 +597,9 @@ async def _run_single_analysis(
         except Exception as e:
             logger.warning(f"[GroqLLM] Enhancement failed (non-critical): {e}")
 
+    ai_failed = groq_available() and not any(key.startswith("ai_") for key in report)
+    report["warnings"] = _analysis_warnings(github_result, ai_failed)
+
     return {
         "report": report,
         "analysis": analysis,
@@ -458,23 +609,124 @@ async def _run_single_analysis(
     }
 
 
+def _save_analysis(
+    personal_info: Dict, resume_text: str, filename: str, target_role: str, result: Dict,
+) -> tuple:
+    """Store the candidate and their analysis. Returns (candidate_id, analysis_id)."""
+    analysis = result["analysis"]
+    candidate_id = state.db.insert_candidate({
+        **personal_info,
+        "name": personal_info.get("name") or filename,
+        "github_username": result["report"]["github_username"],
+        "resume_text": resume_text,
+        "resume_filename": filename,
+        "extracted_skills": result["claimed_skills"],
+    })
+    analysis_id = state.db.insert_analysis({
+        "candidate_id": candidate_id,
+        "target_role": target_role,
+        "match_score": analysis["match_score"],
+        "gap_score": analysis["gap_score"],
+        "confidence": analysis["confidence"],
+        "composite_score": analysis["composite_score"],
+        "report": result["report"],
+        "github_skills": result["demonstrated_skills"],
+        "missing_skills": analysis["missing_required"],
+    })
+    return candidate_id, analysis_id
+
+
+def _role_for_request(target_role: str, custom_role: str) -> Dict:
+    """
+    Find the role to score against.
+
+    Candidates can send a role they made with the JD parser. It is used for this
+    one analysis and not saved, so visitors can't fill the shared list with junk.
+    """
+    if target_role in state.job_roles_data:
+        return state.job_roles_data[target_role]
+    if not custom_role:
+        raise HTTPException(400, f"Unknown role: '{target_role}'.")
+    try:
+        role = CustomRole.model_validate_json(custom_role)
+    except ValidationError:
+        raise HTTPException(400, "That custom role is not valid. Parse the job description again.")
+    known = {s for skills in state.skills_master.values() for s in skills}
+    required = [s for s in dict.fromkeys(role.required_skills) if s in known]
+    if not required or not target_role.strip():
+        raise HTTPException(400, "That custom role has no recognised required skills.")
+    return {
+        "required_skills": required,
+        "nice_to_have": [s for s in dict.fromkeys(role.nice_to_have) if s in known],
+    }
+
+
+async def _analyze_and_save(
+    resume_text: str, claimed_skills: List[str], personal_info: Dict,
+    github_username: str, target_role: str, filename: str, role_data: Dict, recruiter: bool,
+) -> Dict:
+    try:
+        result = await _run_single_analysis(
+            resume_text=resume_text,
+            claimed_skills=claimed_skills,
+            github_username=github_username,
+            target_role=target_role,
+            personal_info=personal_info,
+            filename=filename,
+            role_data=role_data,
+        )
+        candidate_id, analysis_id = await asyncio.to_thread(
+            _save_analysis, personal_info, resume_text, filename, target_role, result
+        )
+    except Exception as e:
+        logger.exception(f"Analysis failed: {e}")
+        raise HTTPException(500, "The analysis failed. Please try again.")
+
+    logger.info(f"Analysis complete! Score: {result['analysis']['match_score']}% | "
+                f"Candidate #{candidate_id}")
+    return {
+        **visible_report(result["report"], recruiter),
+        "candidate_id": candidate_id,
+        "analysis_id": analysis_id,
+        "access_token": state.auth.analysis_token(analysis_id),
+    }
+
+
+# ---------------------------------------------------------------------------
+#  ENDPOINTS: Settings for the frontend, and recruiter sign-in
+# ---------------------------------------------------------------------------
+@app.get("/config")
+async def get_config():
+    return {
+        "recruiter_login_enabled": state.auth.login_enabled,
+        "code_runner_enabled": UNSAFE_CODE_RUNNER_ENABLED,
+        "ai_enabled": groq_available(),
+    }
+
+
+@app.post("/login")
+@limiter.limit("5/minute")
+async def login(request: Request, body: LoginRequest):
+    if not state.auth.login_enabled:
+        raise HTTPException(503, "Recruiter login is not set up on this server yet.")
+    if not state.auth.check_password(body.password):
+        raise HTTPException(401, "Wrong password.")
+    return {"token": state.auth.issue_recruiter_token()}
+
+
+@app.get("/session", dependencies=[Depends(require_recruiter)])
+async def check_session():
+    return {"role": "recruiter"}
+
+
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Health Check
 # ---------------------------------------------------------------------------
 @app.get("/health")
 @app.get("/api/health")
 async def health_check():
-    stats = state.db.get_dashboard_stats()
-    return {
-        "status": "running",
-        "message": "Automated Recruiting Platform API",
-        "version": "2.0.0",
-        "available_roles": list(state.job_roles_data.keys()),
-        "total_candidates": stats["total_candidates"],
-        "total_analyses": stats["total_analyses"],
-        "llm_enabled": groq_available(),
-        "serper_enabled": serper_available(),
-    }
+    """Cheap on purpose: hosts call this every few seconds."""
+    return {"status": "running", "version": "2.1.0"}
 
 
 # ---------------------------------------------------------------------------
@@ -507,7 +759,7 @@ async def app_info():
         ],
         "endpoints": [
             {"path": "/api/info",        "method": "GET",  "description": "App metadata (this endpoint)"},
-            {"path": "/health",          "method": "GET",  "description": "Health check with system stats"},
+            {"path": "/health",          "method": "GET",  "description": "Health check"},
             {"path": "/api/health",      "method": "GET",  "description": "Health check (API-prefixed alias)"},
             {"path": "/dashboard",       "method": "GET",  "description": "Dashboard analytics"},
             {"path": "/job-roles",       "method": "GET",  "description": "List available job roles"},
@@ -515,11 +767,10 @@ async def app_info():
             {"path": "/analyze",         "method": "POST", "description": "Analyze a single resume (file upload)"},
             {"path": "/analyze-text",    "method": "POST", "description": "Analyze a single resume (raw text)"},
             {"path": "/analyze-batch",   "method": "POST", "description": "Batch analyze multiple resumes"},
-            {"path": "/analyze-github",  "method": "POST", "description": "Analyze a GitHub profile only"},
-            {"path": "/parse-jd",        "method": "POST", "description": "Extract skills from a job description"},
+            {"path": "/parse-job-description", "method": "POST", "description": "Extract skills from a job description"},
             {"path": "/candidates",      "method": "GET",  "description": "List all stored candidates"},
             {"path": "/compare",         "method": "POST", "description": "Side-by-side candidate comparison"},
-            {"path": "/rankings",        "method": "GET",  "description": "Ranked candidate leaderboard"},
+            {"path": "/rankings/{role}", "method": "GET",  "description": "Ranked candidate leaderboard"},
             {"path": "/docs",            "method": "GET",  "description": "Interactive API documentation (Swagger UI)"},
             {"path": "/redoc",           "method": "GET",  "description": "API documentation (ReDoc)"},
         ],
@@ -536,8 +787,8 @@ async def app_info():
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Dashboard Stats
 # ---------------------------------------------------------------------------
-@app.get("/dashboard")
-async def get_dashboard():
+@app.get("/dashboard", dependencies=[Depends(require_recruiter)])
+def get_dashboard():
     stats = state.db.get_dashboard_stats()
     return stats
 
@@ -573,8 +824,10 @@ async def get_skills_master():
 async def analyze(
     request: Request,
     resume_file: UploadFile = File(...),
-    github_username: str = Form(""),
-    target_role: str = Form(...),
+    github_username: str = Form("", max_length=39),
+    target_role: str = Form(..., max_length=200),
+    custom_role: str = Form("", max_length=20_000),
+    recruiter: bool = Depends(is_recruiter),
 ):
     logger.info(f"ANALYSIS | File: {resume_file.filename} | "
                 f"GitHub: {github_username} | Role: {target_role}")
@@ -583,8 +836,7 @@ async def analyze(
     if not filename.lower().endswith((".pdf", ".txt", ".docx")):
         raise HTTPException(400, "Unsupported file type. Upload .pdf, .docx, or .txt.")
 
-    if target_role not in state.job_roles_data:
-        raise HTTPException(400, f"Unknown role: '{target_role}'. Available: {list(state.job_roles_data.keys())}")
+    role_data = _role_for_request(target_role, custom_role)
 
     # Parse resume (with size limit)
     file_bytes = await resume_file.read()
@@ -593,9 +845,14 @@ async def analyze(
     if len(file_bytes) == 0:
         raise HTTPException(400, "Uploaded file is empty.")
     try:
-        resume_result = state.resume_parser.parse(file_bytes, filename, state.skills_master)
+        resume_result = await asyncio.to_thread(
+            state.resume_parser.parse, file_bytes, filename, state.skills_master
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     except Exception as e:
-        raise HTTPException(422, f"Resume parsing failed: {e}")
+        logger.exception(f"Resume parsing failed: {e}")
+        raise HTTPException(422, "We could not read that resume. Try saving it again or use another format.")
 
     claimed_skills = resume_result["extracted_skills"]
     personal_info = resume_result.get("personal_info", {})
@@ -603,60 +860,17 @@ async def analyze(
     logger.info(f"RESUME PARSED | Skills extracted: {len(claimed_skills)} | "
                 f"Text length: {len(resume_result.get('raw_text', ''))} chars")
     if len(claimed_skills) == 0:
-        logger.warning(f"[SCORE_DEBUG] Zero skills extracted from resume '{filename}'. "
-                       f"Text preview: {resume_result.get('raw_text', '')[:200]!r}")
+        logger.warning(f"[SCORE_DEBUG] Zero skills extracted from resume '{filename}'.")
 
     # Auto-detect GitHub from resume if not provided
     if not github_username and personal_info.get("github_username"):
         github_username = personal_info["github_username"]
         logger.info(f"Auto-detected GitHub username: {github_username}")
 
-    # Run pipeline
-    try:
-        result = await _run_single_analysis(
-            resume_text=resume_result["raw_text"],
-            claimed_skills=claimed_skills,
-            github_username=github_username,
-            target_role=target_role,
-            personal_info=personal_info,
-            filename=filename,
-        )
-    except Exception as e:
-        raise HTTPException(500, f"Analysis failed: {e}")
-
-    # Save to database
-    candidate_id = state.db.insert_candidate({
-        "name": personal_info.get("name", ""),
-        "email": personal_info.get("email", ""),
-        "phone": personal_info.get("phone", ""),
-        "education": personal_info.get("education", ""),
-        "github_username": github_username,
-        "github_url": personal_info.get("github_url", ""),
-        "linkedin_url": personal_info.get("linkedin_url", ""),
-        "resume_text": resume_result["raw_text"],
-        "resume_filename": filename,
-        "extracted_skills": claimed_skills,
-    })
-
-    analysis_id = state.db.insert_analysis({
-        "candidate_id": candidate_id,
-        "target_role": target_role,
-        "match_score": result["analysis"]["match_score"],
-        "gap_score": result["analysis"]["gap_score"],
-        "confidence": result["analysis"]["confidence"],
-        "report": result["report"],
-        "composite_score": result["analysis"].get("composite_score", 0),
-        "github_skills": result["demonstrated_skills"],
-        "missing_skills": result["analysis"]["missing_required"],
-    })
-
-    report = result["report"]
-    report["candidate_id"] = candidate_id
-    report["analysis_id"] = analysis_id
-
-    logger.info(f"Analysis complete! Score: {result['analysis']['match_score']}% | "
-                f"Candidate #{candidate_id}")
-    return report
+    return await _analyze_and_save(
+        resume_result["raw_text"], claimed_skills, personal_info,
+        github_username, target_role, filename, role_data, recruiter,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -664,67 +878,33 @@ async def analyze(
 # ---------------------------------------------------------------------------
 @app.post("/analyze-text")
 @limiter.limit("10/minute")
-async def analyze_text(request: Request, body: TextAnalyzeRequest):
+async def analyze_text(
+    request: Request, body: TextAnalyzeRequest, recruiter: bool = Depends(is_recruiter),
+):
     logger.info(f"TEXT ANALYSIS | GitHub: {body.github_username} | Role: {body.target_role}")
 
-    if body.target_role not in state.job_roles_data:
-        raise HTTPException(400, f"Unknown role: '{body.target_role}'.")
+    role_data = _role_for_request(body.target_role, body.custom_role)
     if not body.resume_text.strip():
         raise HTTPException(400, "Resume text cannot be empty.")
 
-    claimed_skills = state.resume_parser.extract_skills(body.resume_text, state.skills_master)
-    personal_info = state.resume_parser.extract_personal_info(body.resume_text)
-
-    github_username = body.github_username
-    if not github_username and personal_info.get("github_username"):
-        github_username = personal_info["github_username"]
-
-    try:
-        result = await _run_single_analysis(
-            resume_text=body.resume_text,
-            claimed_skills=claimed_skills,
-            github_username=github_username,
-            target_role=body.target_role,
-            personal_info=personal_info,
+    def read_resume():
+        return (
+            state.resume_parser.extract_skills(body.resume_text, state.skills_master),
+            state.resume_parser.extract_personal_info(body.resume_text),
         )
-    except Exception as e:
-        raise HTTPException(500, f"Analysis failed: {e}")
 
-    # Save to database
-    candidate_id = state.db.insert_candidate({
-        "name": personal_info.get("name", ""),
-        "email": personal_info.get("email", ""),
-        "phone": personal_info.get("phone", ""),
-        "education": personal_info.get("education", ""),
-        "github_username": github_username,
-        "github_url": personal_info.get("github_url", ""),
-        "linkedin_url": personal_info.get("linkedin_url", ""),
-        "resume_text": body.resume_text,
-        "extracted_skills": claimed_skills,
-    })
-
-    analysis_id = state.db.insert_analysis({
-        "candidate_id": candidate_id,
-        "target_role": body.target_role,
-        "match_score": result["analysis"]["match_score"],
-        "gap_score": result["analysis"]["gap_score"],
-        "confidence": result["analysis"]["confidence"],
-        "report": result["report"],
-        "composite_score": result["analysis"].get("composite_score", 0),
-        "github_skills": result["demonstrated_skills"],
-        "missing_skills": result["analysis"]["missing_required"],
-    })
-
-    report = result["report"]
-    report["candidate_id"] = candidate_id
-    report["analysis_id"] = analysis_id
-    return report
+    claimed_skills, personal_info = await asyncio.to_thread(read_resume)
+    return await _analyze_and_save(
+        body.resume_text, claimed_skills, personal_info,
+        body.github_username or personal_info.get("github_username", ""),
+        body.target_role, "", role_data, recruiter,
+    )
 
 
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Batch Upload — Multiple Resumes
 # ---------------------------------------------------------------------------
-@app.post("/analyze-batch")
+@app.post("/analyze-batch", dependencies=[Depends(require_recruiter)])
 @limiter.limit("3/minute")
 async def analyze_batch(
     request: Request,
@@ -765,7 +945,9 @@ async def analyze_batch(
             if len(file_bytes) == 0:
                 errors.append({"file": filename, "error": "File is empty"})
                 continue
-            resume_result = state.resume_parser.parse(file_bytes, filename, state.skills_master)
+            resume_result = await asyncio.to_thread(
+                state.resume_parser.parse, file_bytes, filename, state.skills_master
+            )
             claimed_skills = resume_result["extracted_skills"]
             personal_info = resume_result.get("personal_info", {})
             github_username = personal_info.get("github_username", "")
@@ -779,52 +961,33 @@ async def analyze_batch(
                 filename=filename,
             )
 
-            # Save candidate
-            candidate_id = state.db.insert_candidate({
-                "name": personal_info.get("name", filename),
-                "email": personal_info.get("email", ""),
-                "phone": personal_info.get("phone", ""),
-                "education": personal_info.get("education", ""),
-                "github_username": github_username,
-                "github_url": personal_info.get("github_url", ""),
-                "linkedin_url": personal_info.get("linkedin_url", ""),
-                "resume_text": resume_result["raw_text"],
-                "resume_filename": filename,
-                "extracted_skills": claimed_skills,
-            })
-
-            analysis_id = state.db.insert_analysis({
-                "candidate_id": candidate_id,
-                "target_role": target_role,
-                "match_score": result["analysis"]["match_score"],
-                "gap_score": result["analysis"]["gap_score"],
-                "confidence": result["analysis"]["confidence"],
-                "composite_score": result["analysis"].get("composite_score", 0),
-                "report": result["report"],
-                "github_skills": result["demonstrated_skills"],
-                "missing_skills": result["analysis"]["missing_required"],
-            })
+            candidate_id, analysis_id = await asyncio.to_thread(
+                _save_analysis, personal_info, resume_result["raw_text"], filename, target_role, result
+            )
 
             results.append({
                 "candidate_id": candidate_id,
                 "analysis_id": analysis_id,
-                "name": personal_info.get("name", filename),
+                "name": personal_info.get("name") or filename,
                 "email": personal_info.get("email", ""),
-                "github_username": github_username,
+                "github_username": result["report"]["github_username"],
                 "filename": filename,
                 "match_score": result["analysis"]["match_score"],
+                "score_basis": result["analysis"]["score_basis"],
                 "gap_score": result["analysis"]["gap_score"],
                 "confidence": result["analysis"]["confidence"],
                 "composite_score": result["analysis"].get("composite_score", 0),
                 "missing_required": result["analysis"].get("missing_required", []),
                 "missing_count": len(result["analysis"].get("missing_required", [])),
-                "resume_skills_count": len(claimed_skills),
+                "resume_skills_count": len(result["claimed_skills"]),
                 "github_skills_count": len(result["demonstrated_skills"]),
             })
 
-        except Exception as e:
-            logger.error(f"  Batch error for {filename}: {e}")
+        except ValueError as e:
             errors.append({"file": filename, "error": str(e)})
+        except Exception as e:
+            logger.exception(f"  Batch error for {filename}: {e}")
+            errors.append({"file": filename, "error": "Could not analyze this resume"})
 
     # Sort by composite_score descending (consistent with /rankings endpoint)
     results.sort(key=lambda x: (-x.get("composite_score", 0), -x["match_score"], -x["confidence"]))
@@ -859,7 +1022,9 @@ async def analyze_batch(
                     logger.warning(f"[Batch] Code file read error for {cf_name}: {e}")
 
         if code_files_data:
-            batch_code_quality = analyze_code_batch(code_files_data, context="uploaded")
+            batch_code_quality = await asyncio.to_thread(
+                analyze_code_batch, code_files_data, context="uploaded"
+            )
             if batch_code_quality:
                 logger.info(f"[Batch] Analyzed {len(code_files_data)} code files for quality")
 
@@ -867,7 +1032,9 @@ async def analyze_batch(
     ai_batch_report = None
     if groq_available() and results:
         try:
-            ai_batch_report = generate_batch_executive_report(target_role, results)
+            ai_batch_report = await asyncio.to_thread(
+                generate_batch_executive_report, target_role, results
+            )
         except Exception as e:
             logger.warning(f"[GroqLLM] Batch report generation failed (non-critical): {e}")
 
@@ -891,8 +1058,8 @@ async def analyze_batch(
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Get Batch Job Results
 # ---------------------------------------------------------------------------
-@app.get("/batch/{batch_id}")
-async def get_batch(batch_id: int):
+@app.get("/batch/{batch_id}", dependencies=[Depends(require_recruiter)])
+def get_batch(batch_id: int):
     job = state.db.get_batch_job(batch_id)
     if not job:
         raise HTTPException(404, "Batch job not found.")
@@ -902,8 +1069,8 @@ async def get_batch(batch_id: int):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Candidates List
 # ---------------------------------------------------------------------------
-@app.get("/candidates")
-async def get_candidates(limit: int = 100, offset: int = 0):
+@app.get("/candidates", dependencies=[Depends(require_recruiter)])
+def get_candidates(limit: int = 100, offset: int = 0):
     limit = min(max(1, limit), 500)
     offset = max(0, offset)
     candidates = state.db.get_all_candidates(limit, offset)
@@ -914,8 +1081,8 @@ async def get_candidates(limit: int = 100, offset: int = 0):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Single Candidate Detail
 # ---------------------------------------------------------------------------
-@app.get("/candidates/{candidate_id}")
-async def get_candidate(candidate_id: int):
+@app.get("/candidates/{candidate_id}", dependencies=[Depends(require_recruiter)])
+def get_candidate(candidate_id: int):
     candidate = state.db.get_candidate(candidate_id)
     if not candidate:
         raise HTTPException(404, "Candidate not found.")
@@ -926,8 +1093,8 @@ async def get_candidate(candidate_id: int):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Delete Candidate
 # ---------------------------------------------------------------------------
-@app.delete("/candidates/{candidate_id}")
-async def delete_candidate(candidate_id: int):
+@app.delete("/candidates/{candidate_id}", dependencies=[Depends(require_recruiter)])
+def delete_candidate(candidate_id: int):
     if state.db.delete_candidate(candidate_id):
         return {"status": "deleted", "candidate_id": candidate_id}
     raise HTTPException(404, "Candidate not found.")
@@ -936,8 +1103,8 @@ async def delete_candidate(candidate_id: int):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Ranked Candidates for a Role
 # ---------------------------------------------------------------------------
-@app.get("/rankings/{target_role}")
-async def get_rankings(target_role: str, limit: int = 50):
+@app.get("/rankings/{target_role}", dependencies=[Depends(require_recruiter)])
+def get_rankings(target_role: str, limit: int = 50):
     limit = min(max(1, limit), 500)
     if target_role not in state.job_roles_data:
         raise HTTPException(400, f"Unknown role: '{target_role}'.")
@@ -948,9 +1115,9 @@ async def get_rankings(target_role: str, limit: int = 50):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Compare Candidates Side-by-Side
 # ---------------------------------------------------------------------------
-@app.post("/compare")
+@app.post("/compare", dependencies=[Depends(require_recruiter)])
 @limiter.limit("15/minute")
-async def compare_candidates(request: Request, body: CompareRequest):
+def compare_candidates(request: Request, body: CompareRequest):
     if len(body.candidate_ids) < 2:
         raise HTTPException(400, "Provide at least 2 candidate IDs.")
     if len(body.candidate_ids) > 5:
@@ -1008,39 +1175,22 @@ async def compare_candidates(request: Request, body: CompareRequest):
 # ---------------------------------------------------------------------------
 @app.post("/parse-job-description")
 @limiter.limit("10/minute")
-async def parse_job_description(request: Request, body: JobDescriptionRequest):
+def parse_job_description(
+    request: Request, body: JobDescriptionRequest, recruiter: bool = Depends(is_recruiter),
+):
     """
     Parse a job description text to auto-extract required skills.
-    Can be used to create custom roles on-the-fly.
+    Recruiters' roles are saved for everyone. Candidates keep theirs in the browser.
     """
     if not body.description.strip():
         raise HTTPException(400, "Job description cannot be empty.")
 
     text = body.description
-    text_lower = text.lower()
-
-    # Find skills mentioned in the JD using pre-compiled patterns
-    found_skills = set()
-    patterns = get_compiled_patterns()
-    if patterns:
-        for skill, pattern in patterns.items():
-            if pattern.search(text_lower):
-                found_skills.add(skill)
-    else:
-        all_skills = []
-        for category, skills in state.skills_master.items():
-            all_skills.extend(skills)
-        for skill in all_skills:
-            pat = r"\b" + re.escape(skill.lower()) + r"\b"
-            if skill in ("C++", "C#"):
-                pat = re.escape(skill.lower())
-            if re.search(pat, text_lower):
-                found_skills.add(skill)
+    role_name = (body.role_name or "Custom Role").strip()[:100]
+    if role_name in state.builtin_roles:
+        raise HTTPException(400, f"'{role_name}' is a built-in role. Please choose another name.")
 
     # Heuristic: skills in "required" sections vs "nice to have" sections
-    required_skills = []
-    nice_to_have = []
-
     required_section = ""
     nice_section = ""
     lines = text.split("\n")
@@ -1058,25 +1208,8 @@ async def parse_job_description(request: Request, body: JobDescriptionRequest):
         else:
             nice_section += line + "\n"
 
-    required_lower = required_section.lower()
-    nice_lower = nice_section.lower()
-    for skill in found_skills:
-        pat = patterns.get(skill) if patterns else re.compile(r"\b" + re.escape(skill.lower()) + r"\b")
-        in_required = pat.search(required_lower)
-        in_nice = pat.search(nice_lower)
-
-        if in_nice and not in_required:
-            nice_to_have.append(skill)
-        else:
-            required_skills.append(skill)
-
-    role_name = (body.role_name or "Custom Role").strip()[:100]
-
-    if role_name and required_skills:
-        state.job_roles_data[role_name] = {
-            "required_skills": required_skills,
-            "nice_to_have": nice_to_have,
-        }
+    required_skills = sorted(find_skills(required_section))
+    nice_to_have = sorted(find_skills(nice_section) - set(required_skills))
 
     # Enhance with LLM-powered extraction if available
     ai_jd_analysis = None
@@ -1097,19 +1230,18 @@ async def parse_job_description(request: Request, body: JobDescriptionRequest):
         except Exception as e:
             logger.warning(f"[GroqLLM] JD parsing enhancement failed: {e}")
 
-    # Update roles data with final merged skills
-    if role_name and required_skills:
-        state.job_roles_data[role_name] = {
-            "required_skills": required_skills,
-            "nice_to_have": nice_to_have,
-        }
+    saved = recruiter and bool(required_skills)
+    if saved:
+        role = {"required_skills": required_skills, "nice_to_have": nice_to_have}
+        state.db.save_custom_role(role_name, role)
+        state.job_roles_data[role_name] = role
 
     result = {
         "role_name": role_name,
         "required_skills": sorted(required_skills),
         "nice_to_have": sorted(nice_to_have),
         "total_skills_found": len(set(required_skills + nice_to_have)),
-        "added_to_roles": role_name in state.job_roles_data,
+        "added_to_roles": saved,
     }
     if ai_jd_analysis:
         result["ai_analysis"] = {
@@ -1122,8 +1254,8 @@ async def parse_job_description(request: Request, body: JobDescriptionRequest):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Analysis History (for sidebar)
 # ---------------------------------------------------------------------------
-@app.get("/analysis-history")
-async def get_analysis_history(limit: int = 50):
+@app.get("/analysis-history", dependencies=[Depends(require_recruiter)])
+def get_analysis_history(limit: int = 50):
     """Get recent analyses for the history sidebar."""
     limit = min(max(1, limit), 200)
     analyses = state.db.get_recent_analyses(limit)
@@ -1131,16 +1263,17 @@ async def get_analysis_history(limit: int = 50):
 
 
 @app.get("/analysis/{analysis_id}")
-async def get_analysis_detail(analysis_id: int):
+def get_analysis_detail(analysis_id: int, recruiter: bool = Depends(require_analysis_access)):
     """Get full analysis report by ID."""
     analysis = state.db.get_analysis_by_id(analysis_id)
     if not analysis:
         raise HTTPException(404, "Analysis not found.")
-    # Return the stored report_json as the full report
-    report = analysis["report_json"]
-    report["candidate_id"] = analysis["candidate_id"]
-    report["analysis_id"] = analysis["id"]
-    return report
+    return {
+        **visible_report(analysis["report_json"], recruiter),
+        "candidate_id": analysis["candidate_id"],
+        "analysis_id": analysis["id"],
+        "access_token": state.auth.analysis_token(analysis_id),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1184,9 +1317,9 @@ class CodeSubmitRequest(BaseModel):
     analysis_id: Optional[int] = None
 
 
-@app.post("/code-challenge/submit")
+@app.post("/code-challenge/submit", dependencies=[Depends(require_recruiter)])
 @limiter.limit("5/minute")
-async def submit_code_challenge(request: Request, body: CodeSubmitRequest):
+def submit_code_challenge(request: Request, body: CodeSubmitRequest):
     """Analyze submitted code for a coding challenge."""
     if not body.code.strip():
         raise HTTPException(400, "Code cannot be empty.")
@@ -1267,7 +1400,7 @@ async def challenge_list_problems():
     try:
         return _cr_list_problems()
     except Exception as exc:
-        logger.exception("challenge_list_problems failed: %s", exc)
+        logger.exception(f"challenge_list_problems failed: {exc}")
         raise HTTPException(500, "Failed to load problem list.")
 
 
@@ -1279,7 +1412,7 @@ async def challenge_get_problem(problem_id: str):
     except FileNotFoundError:
         raise HTTPException(404, f"Problem '{problem_id}' not found.")
     except Exception as exc:
-        logger.exception("challenge_get_problem failed for '%s': %s", problem_id, exc)
+        logger.exception(f"challenge_get_problem failed for '{problem_id}': {exc}")
         raise HTTPException(500, "Failed to load problem detail.")
 
 
@@ -1292,13 +1425,15 @@ class ChallengeSubmitRequest(BaseModel):
 
 @app.post("/challenge/submit")
 @limiter.limit("10/minute")
-async def challenge_submit(request: Request, body: ChallengeSubmitRequest):
+def challenge_submit(request: Request, body: ChallengeSubmitRequest):
     """
     Run a function-only code submission against test cases.
 
     mode='sample' runs only the sample tests (safe to expose result).
     mode='all'    runs all tests including hidden ones.
     """
+    if not UNSAFE_CODE_RUNNER_ENABLED:
+        raise HTTPException(403, "The code runner is turned off on this server.")
     if body.mode not in ("sample", "all"):
         raise HTTPException(400, "mode must be 'sample' or 'all'.")
     if not body.code.strip():
@@ -1321,7 +1456,7 @@ async def challenge_submit(request: Request, body: ChallengeSubmitRequest):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Analyze Code Files (Recruiter batch code quality)
 # ---------------------------------------------------------------------------
-@app.post("/analyze-code-files")
+@app.post("/analyze-code-files", dependencies=[Depends(require_recruiter)])
 @limiter.limit("5/minute")
 async def analyze_code_files(
     request: Request,
@@ -1357,19 +1492,20 @@ async def analyze_code_files(
                 "language": language,
             })
         except Exception as e:
-            errors.append({"file": filename, "error": str(e)})
+            logger.warning(f"[CodeFiles] Could not read {filename}: {e}")
+            errors.append({"file": filename, "error": "Could not read this file"})
 
     if not files_data:
         return {"results": None, "errors": errors, "message": "No valid code files to analyze."}
 
     # Analyze all files
-    batch_result = analyze_code_batch(files_data, context="uploaded")
+    batch_result = await asyncio.to_thread(analyze_code_batch, files_data, context="uploaded")
 
     if not batch_result:
         return {
             "results": None,
             "errors": errors,
-            "message": "Code quality analysis requires LLM integration (set GROQ_API_KEY).",
+            "message": "AI code review is not available right now.",
         }
 
     logger.info(f"[CodeFiles] Analyzed {len(files_data)} files — "
@@ -1386,7 +1522,7 @@ async def analyze_code_files(
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Model Metrics
 # ---------------------------------------------------------------------------
-@app.get("/model-metrics")
+@app.get("/model-metrics", dependencies=[Depends(require_recruiter)])
 async def get_model_metrics():
     summary = state.ml_model.get_model_summary()
     summary["feature_importance"] = state.ml_model.get_feature_importance()
@@ -1396,8 +1532,8 @@ async def get_model_metrics():
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Model Retrain
 # ---------------------------------------------------------------------------
-@app.get("/model-retrain")
-async def retrain_model():
+@app.post("/model-retrain", dependencies=[Depends(require_recruiter)])
+def retrain_model():
     now = time.time()
     if now - state.last_retrain_time < 3600:
         remaining = int(3600 - (now - state.last_retrain_time))
@@ -1414,7 +1550,7 @@ async def retrain_model():
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Dataset Status
 # ---------------------------------------------------------------------------
-@app.get("/dataset-status")
+@app.get("/dataset-status", dependencies=[Depends(require_recruiter)])
 async def get_dataset_status():
     return {
         "training_data_source": state.ml_model.dataset_source,
@@ -1426,12 +1562,8 @@ async def get_dataset_status():
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Export Candidate Report as PDF (server-side generation)
 # ---------------------------------------------------------------------------
-from fastapi.responses import StreamingResponse, FileResponse
-import io
-
-
 @app.get("/export/pdf/{analysis_id}")
-async def export_pdf_report(analysis_id: int):
+def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analysis_access)):
     """
     Generate a professional PDF report for a candidate analysis.
     Server-side PDF generation handles large reports that crash browser-based
@@ -1441,7 +1573,7 @@ async def export_pdf_report(analysis_id: int):
     if not analysis:
         raise HTTPException(404, "Analysis not found.")
 
-    report = analysis["report_json"]
+    report = visible_report(analysis["report_json"], recruiter)
     candidate = state.db.get_candidate(analysis["candidate_id"])
 
     try:
@@ -1461,7 +1593,18 @@ async def export_pdf_report(analysis_id: int):
         def write_text(text, fontsize=10, bold=False, color=(0, 0, 0)):
             nonlocal page, y
             font = "helv" if not bold else "hebo"
-            lines = text.split("\n")
+            # Built-in PDF fonts only cover basic Latin characters.
+            text = str(text).replace("—", "-").replace("’", "'")
+            indent = " " * (len(text) - len(text.lstrip()))
+            average_width = fitz.get_text_length("abcdefghij nopqrst", fontname=font, fontsize=fontsize) / 18
+            lines = [
+                part
+                for line in text.split("\n")
+                for part in textwrap.wrap(
+                    line, width=int(TEXT_WIDTH / average_width),
+                    initial_indent=indent, subsequent_indent=indent,
+                ) or [""]
+            ]
             for line in lines:
                 if y > HEIGHT - MARGIN - 20:
                     page, y = new_page()
@@ -1505,6 +1648,8 @@ async def export_pdf_report(analysis_id: int):
         write_text("EXECUTIVE SUMMARY", fontsize=13, bold=True, color=(0.1, 0.2, 0.5))
         y += 3
         write_text(f"Match Score: {es.get('match_score', 0):.1f}% ({es.get('match_label', '')})", fontsize=11, bold=True)
+        for warning in report.get("warnings") or []:
+            write_text(f"Note: {warning}", fontsize=9, color=(0.6, 0.4, 0))
         write_text(f"Resume Skills: {es.get('total_resume_skills', 0)}  |  GitHub Skills: {es.get('total_github_skills', 0)}", fontsize=10)
         write_text(f"Missing Critical Skills: {es.get('missing_critical_skills', 0)}", fontsize=10)
         write_text(f"Confidence: {es.get('confidence_score', 0):.1f}% — {es.get('confidence_rating', '')}", fontsize=10)
@@ -1709,7 +1854,7 @@ async def export_pdf_report(analysis_id: int):
 
         name = (candidate or {}).get("name", "Candidate")
         role = report.get("target_role", "Role")
-        filename = f"Report_{name}_{role}.pdf".replace(" ", "_")
+        filename = _safe_filename(f"Report_{name}_{role}.pdf")
 
         return StreamingResponse(
             buf,
@@ -1718,22 +1863,27 @@ async def export_pdf_report(analysis_id: int):
         )
 
     except Exception as e:
-        logger.error(f"PDF generation failed: {e}")
-        raise HTTPException(500, f"PDF generation failed: {e}")
+        logger.exception(f"PDF generation failed: {e}")
+        raise HTTPException(500, "The PDF could not be created.")
 
 
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Export Batch Results as CSV (server-side, handles big data)
 # ---------------------------------------------------------------------------
+def _safe_filename(name: str) -> str:
+    """Keep download names to characters that are safe in an HTTP header."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name)
+
+
 def _csv_safe(val):
     """Prefix strings that start with formula-triggering chars to prevent CSV injection."""
-    if isinstance(val, str) and val and val[0] in "=+@-":
+    if isinstance(val, str) and val and val[0] in "=+@-\t\r":
         return "'" + val
     return val
 
 
-@app.get("/export/batch-csv/{batch_id}")
-async def export_batch_csv(batch_id: int):
+@app.get("/export/batch-csv/{batch_id}", dependencies=[Depends(require_recruiter)])
+def export_batch_csv(batch_id: int):
     """
     Generate a comprehensive CSV export for a batch job.
     Handles large batches that would be slow to export client-side.
@@ -1751,7 +1901,7 @@ async def export_batch_csv(batch_id: int):
         "Rank", "Name", "Email", "GitHub", "Match Score (%)",
         "Composite Score", "Gap Score (%)", "Confidence (%)",
         "Resume Skills Count", "GitHub Skills Count",
-        "Missing Skills Count", "Missing Skills", "Filename",
+        "Missing Skills Count", "Missing Skills", "Filename", "Score Based On",
     ])
 
     rankings = job.get("results", [])
@@ -1770,11 +1920,12 @@ async def export_batch_csv(batch_id: int):
             r.get("missing_count", 0),
             _csv_safe("; ".join(r.get("missing_required") or [])),
             _csv_safe(r.get("filename", "")),
+            "Resume only" if r.get("score_basis") == "resume_only" else "Resume and GitHub",
         ])
 
     buf.seek(0)
     role = job.get("target_role", "Role")
-    filename = f"Batch_{role}_{batch_id}.csv".replace(" ", "_")
+    filename = _safe_filename(f"Batch_{role}_{batch_id}.csv")
 
     return StreamingResponse(
         iter([buf.getvalue()]),
@@ -1786,8 +1937,8 @@ async def export_batch_csv(batch_id: int):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Export All Candidates as CSV
 # ---------------------------------------------------------------------------
-@app.get("/export/candidates-csv")
-async def export_candidates_csv(target_role: str = ""):
+@app.get("/export/candidates-csv", dependencies=[Depends(require_recruiter)])
+def export_candidates_csv(target_role: str = ""):
     """Export all candidates (optionally filtered by role) as CSV for ATS import."""
     import csv
 
@@ -1817,7 +1968,7 @@ async def export_candidates_csv(target_role: str = ""):
         ])
 
     buf.seek(0)
-    filename = f"Candidates_{target_role or 'All'}.csv".replace(" ", "_")
+    filename = _safe_filename(f"Candidates_{target_role or 'All'}.csv")
 
     return StreamingResponse(
         iter([buf.getvalue()]),
@@ -1829,7 +1980,7 @@ async def export_candidates_csv(target_role: str = ""):
 # ---------------------------------------------------------------------------
 #  Serve React Frontend (static files from unified Docker build)
 # ---------------------------------------------------------------------------
-from fastapi.staticfiles import StaticFiles
+from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 if os.path.isdir(static_dir):

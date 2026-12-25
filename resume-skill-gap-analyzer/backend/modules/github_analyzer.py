@@ -16,19 +16,32 @@
 
 import asyncio
 import base64
+import json
 import math
+import os
+import re
+import time
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 from loguru import logger
 
-from modules.resume_parser import get_compiled_patterns
+from modules.resume_parser import find_skills
 from modules.code_quality_analyzer import (
     is_code_file, should_skip_path, detect_language, analyze_code_quality,
 )
 
 # Semaphore to limit concurrent GitHub API requests
 _github_semaphore = asyncio.Semaphore(10)
+
+# Ask GitHub for a full language breakdown of this many repos (most recent first).
+# Older ones still count through the main language GitHub lists for them.
+MAX_LANGUAGE_REPOS = 30
+
+# Source files per profile to send to the AI for review. Off by default: each file
+# costs about 4,000 tokens, and Groq's free tier allows about 8,000 a minute.
+CODE_REVIEW_FILES = int(os.getenv("GITHUB_CODE_REVIEW_FILES", "0") or 0)
 
 
 class GitHubAnalyzer:
@@ -59,6 +72,7 @@ class GitHubAnalyzer:
 
         # Shared async HTTP client with connection pooling
         self._client: Optional[httpx.AsyncClient] = None
+        self._last_rate_limited = 0.0
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create the shared async HTTP client."""
@@ -70,6 +84,18 @@ class GitHubAnalyzer:
             )
         return self._client
 
+    async def _get(self, url: str, **kwargs) -> Optional[httpx.Response]:
+        """GET with the shared concurrency limit. Returns None unless it succeeds."""
+        try:
+            async with _github_semaphore:
+                client = await self._get_client()
+                response = await client.get(url, **kwargs)
+        except httpx.HTTPError:
+            return None
+        if response.status_code in (403, 429):
+            self._last_rate_limited = time.monotonic()
+        return response if response.status_code == 200 else None
+
     async def close(self):
         """Close the async HTTP client."""
         if self._client and not self._client.is_closed:
@@ -78,8 +104,8 @@ class GitHubAnalyzer:
     # -----------------------------------------------------------------
     #  Fetch User Repositories
     # -----------------------------------------------------------------
-    async def get_user_repos(self, username: str) -> Tuple[List[Dict], str]:
-        """Fetch all public repositories for a given GitHub username."""
+    async def get_user_repos(self, username: str) -> Tuple[List[Dict], str, str]:
+        """Fetch a user's public repositories. Returns (repos, status, error message)."""
         url = f"{self.API_BASE}/users/{username}/repos"
         params = {
             "per_page": 100,
@@ -97,15 +123,15 @@ class GitHubAnalyzer:
 
                 if response.status_code == 404:
                     logger.warning(f"[GitHubAnalyzer] User '{username}' not found (404).")
-                    return [], f"GitHub user '{username}' not found."
+                    return [], "not_found", f"GitHub user '{username}' not found."
 
-                if response.status_code == 403:
-                    logger.error("[GitHubAnalyzer] Rate limit exceeded (403).")
-                    return [], "GitHub API rate limit exceeded. Try again later or add a token."
+                if response.status_code in (403, 429):
+                    logger.error("[GitHubAnalyzer] Rate limit exceeded.")
+                    return [], "unavailable", "GitHub API rate limit exceeded. Try again later or add a token."
 
                 if response.status_code != 200:
                     logger.error(f"[GitHubAnalyzer] HTTP {response.status_code}")
-                    return [], f"GitHub API error: HTTP {response.status_code}"
+                    return [], "unavailable", f"GitHub API error: HTTP {response.status_code}"
 
                 repos_data = response.json()
 
@@ -121,60 +147,23 @@ class GitHubAnalyzer:
                     })
 
                 logger.info(f"[GitHubAnalyzer] Found {len(repos)} repositories.")
-                return repos, ""
+                return repos, "ok", ""
 
-            except (httpx.TimeoutException, httpx.ConnectError) as e:
+            except httpx.HTTPError as e:
                 wait = 2 ** attempt
                 logger.warning(f"[GitHubAnalyzer] Retry {attempt+1}/{max_retries} after {e.__class__.__name__}, waiting {wait}s...")
                 if attempt < max_retries - 1:
                     await asyncio.sleep(wait)
                 else:
-                    return [], f"GitHub API failed after {max_retries} retries: {e}"
+                    return [], "unavailable", f"GitHub API failed after {max_retries} retries: {e}"
 
     # -----------------------------------------------------------------
     #  Fetch Repository Languages (async)
     # -----------------------------------------------------------------
     async def get_repo_languages(self, username: str, repo_name: str) -> Dict[str, int]:
         """Get the byte count of each programming language in a repository."""
-        url = f"{self.API_BASE}/repos/{username}/{repo_name}/languages"
-        try:
-            async with _github_semaphore:
-                client = await self._get_client()
-                response = await client.get(url)
-                if response.status_code == 200:
-                    return response.json()
-                return {}
-        except (httpx.TimeoutException, httpx.ConnectError):
-            return {}
-
-    # -----------------------------------------------------------------
-    #  Fetch Repository Topics (async)
-    # -----------------------------------------------------------------
-    async def get_repo_topics(self, username: str, repo_name: str) -> List[str]:
-        """Get the topic tags assigned to a repository."""
-        url = f"{self.API_BASE}/repos/{username}/{repo_name}/topics"
-        topic_headers = {"Accept": "application/vnd.github.mercy-preview+json"}
-        try:
-            async with _github_semaphore:
-                client = await self._get_client()
-                response = await client.get(url, headers=topic_headers)
-                if response.status_code == 200:
-                    data = response.json()
-                    return data.get("names", [])
-                return []
-        except (httpx.TimeoutException, httpx.ConnectError):
-            return []
-
-    # -----------------------------------------------------------------
-    #  Fetch repo data concurrently (languages + topics per repo)
-    # -----------------------------------------------------------------
-    async def _fetch_repo_data(self, username: str, repo: Dict) -> Tuple[Dict[str, int], List[str]]:
-        """Fetch languages and topics for a single repo concurrently."""
-        langs, topics = await asyncio.gather(
-            self.get_repo_languages(username, repo["name"]),
-            self.get_repo_topics(username, repo["name"]),
-        )
-        return langs, topics
+        response = await self._get(f"{self.API_BASE}/repos/{username}/{repo_name}/languages")
+        return response.json() if response else {}
 
     # -----------------------------------------------------------------
     #  Full Profile Analysis (Main Entry Point) — now async
@@ -192,10 +181,12 @@ class GitHubAnalyzer:
         logger.info(f"[GitHubAnalyzer] Analyzing profile: {username}")
 
         # Step 1: Fetch all repos
-        repos, error = await self.get_user_repos(username)
+        started = time.monotonic()
+        repos, status, error = await self.get_user_repos(username)
 
         if error:
             return {
+                "status": status,
                 "repos_analyzed": 0,
                 "demonstrated_skills": [],
                 "skill_proficiency": {},
@@ -208,19 +199,20 @@ class GitHubAnalyzer:
         original_repos = [r for r in repos if not r["fork"]]
         logger.info(f"[GitHubAnalyzer] Analyzing {len(original_repos)} original repos (skipped forks).")
 
-        # Step 3: Fetch languages and topics for ALL repos concurrently
-        repo_data_tasks = [
-            self._fetch_repo_data(username, repo) for repo in original_repos
-        ]
-        repo_data_results = await asyncio.gather(*repo_data_tasks)
+        # Step 3: Fetch languages concurrently (topics already came with the repo list)
+        repo_langs_list = await asyncio.gather(*[
+            self.get_repo_languages(username, repo["name"])
+            for repo in original_repos[:MAX_LANGUAGE_REPOS]
+        ])
 
         language_bytes: Dict[str, int] = {}
         all_topics: List[str] = []
 
-        for repo, (repo_langs, repo_topics) in zip(original_repos, repo_data_results):
+        for repo_langs in repo_langs_list:
             for lang, byte_count in repo_langs.items():
                 language_bytes[lang] = language_bytes.get(lang, 0) + byte_count
-            all_topics.extend(repo_topics)
+        for repo in original_repos:
+            all_topics.extend(repo["topics"] or [])
             if repo["language"]:
                 lang = repo["language"]
                 if lang not in language_bytes:
@@ -288,10 +280,10 @@ class GitHubAnalyzer:
 
         # Step 8: Code quality analysis (optional — analyzes actual source files)
         code_quality = {}
-        if analyze_code:
+        if analyze_code and CODE_REVIEW_FILES > 0:
             try:
                 code_quality = await self.analyze_code_quality_from_repos(
-                    username, original_repos[:5]
+                    username, original_repos[:5], max_files=CODE_REVIEW_FILES
                 )
             except Exception as e:
                 logger.warning(f"[GitHubAnalyzer] Code quality analysis failed (non-critical): {e}")
@@ -300,6 +292,9 @@ class GitHubAnalyzer:
         logger.info(f"[GitHubAnalyzer] Demonstrated skills: {demonstrated_list}")
 
         return {
+            "status": "ok",
+            # True when GitHub started refusing requests part-way through.
+            "partial": self._last_rate_limited >= started,
             "repos_analyzed": len(original_repos),
             "demonstrated_skills": demonstrated_list,
             "skill_proficiency": skill_proficiency,
@@ -391,66 +386,114 @@ class GitHubAnalyzer:
         "ethers": "Solidity", "web3": "Web3", "hardhat": "Smart Contracts",
     }
 
+    # Files whose contents are commands or service names, not a dependency list.
+    # Only these entries count there: "RUN echo" is not the Echo framework.
+    INFRA_FILES = {"Dockerfile", "docker-compose.yml"}
+    INFRA_DEPS = {
+        "nginx", "redis", "kafka", "rabbitmq", "elasticsearch", "prometheus", "grafana",
+        "airflow", "jenkins", "celery", "uvicorn", "mlflow", "chromadb", "weaviate",
+    }
+
     async def _deep_analyze_repos(
         self, username: str, repos: List[Dict], master_skills: List[str]
     ) -> set:
         """Analyze top repos for dependency files and READMEs — all fetches concurrent."""
+        # List each repo's top folder first, so we only request files that exist.
+        listings = await asyncio.gather(*[
+            self._list_root_files(username, repo["name"]) for repo in repos
+        ])
+
+        wanted = []  # (file_type, filename, repo_name)
+        for repo, names in zip(repos, listings):
+            wanted += [("dep", n, repo["name"]) for n in names if n in self.DEP_FILES]
+            readme = next((n for n in names if n.lower() in ("readme.md", "readme.rst", "readme")), None)
+            if readme:
+                wanted.append(("readme", readme, repo["name"]))
+
+        contents = await asyncio.gather(*[
+            self._get_file_content(username, repo_name, name) for _, name, repo_name in wanted
+        ])
+
         found_skills = set()
-
-        # Build all fetch tasks across all repos
-        fetch_tasks = []
-        task_metadata = []
-
-        for repo in repos:
-            repo_name = repo["name"]
-            for dep_file in self.DEP_FILES:
-                fetch_tasks.append(self._get_file_content(username, repo_name, dep_file))
-                task_metadata.append(("dep", dep_file, repo_name))
-            for readme_name in ["README.md", "readme.md", "README.rst"]:
-                fetch_tasks.append(self._get_file_content(username, repo_name, readme_name))
-                task_metadata.append(("readme", readme_name, repo_name))
-
-        # Execute all fetches concurrently
-        results = await asyncio.gather(*fetch_tasks)
-
-        # Process results
-        seen_readmes = set()
-        for (file_type, filename, repo_name), content in zip(task_metadata, results):
+        for (file_type, filename, _), content in zip(wanted, contents):
             if not content:
                 continue
             if file_type == "dep":
-                skills = self._extract_skills_from_deps(content, filename)
-                found_skills.update(skills)
-            elif file_type == "readme" and repo_name not in seen_readmes:
-                seen_readmes.add(repo_name)
-                skills = self._extract_skills_from_readme(content, master_skills)
-                found_skills.update(skills)
+                found_skills.update(self._extract_skills_from_deps(content, filename))
+            else:
+                found_skills.update(self._extract_skills_from_readme(content, master_skills))
 
         logger.info(f"[GitHubAnalyzer] Deep analysis found {len(found_skills)} additional skills")
         return found_skills
 
+    async def _list_root_files(self, username: str, repo_name: str) -> List[str]:
+        """List the file names in a repo's top folder."""
+        response = await self._get(f"{self.API_BASE}/repos/{username}/{repo_name}/contents/")
+        data = response.json() if response else []
+        if not isinstance(data, list):
+            return []
+        return [item["name"] for item in data if item.get("type") == "file"]
+
     async def _get_file_content(self, username: str, repo_name: str, file_path: str) -> str:
         """Fetch raw file content from a GitHub repo (async)."""
-        url = f"{self.API_BASE}/repos/{username}/{repo_name}/contents/{file_path}"
-        try:
-            async with _github_semaphore:
-                client = await self._get_client()
-                response = await client.get(url)
-                if response.status_code == 200:
-                    data = response.json()
-                    if data.get("encoding") == "base64":
-                        return base64.b64decode(data["content"]).decode("utf-8", errors="ignore")
-                return ""
-        except Exception:
-            return ""
+        response = await self._get(
+            f"{self.API_BASE}/repos/{username}/{repo_name}/contents/{quote(file_path)}"
+        )
+        data = response.json() if response else {}
+        if isinstance(data, dict) and data.get("encoding") == "base64":
+            return base64.b64decode(data["content"]).decode("utf-8", errors="ignore")
+        return ""
+
+    @staticmethod
+    def _package_names(content: str, filename: str) -> Optional[set]:
+        """Read exact package names where the format is easy to parse, else None."""
+        if filename == "package.json":
+            try:
+                data = json.loads(content)
+            except json.JSONDecodeError:
+                return set()
+            names = set()
+            for section in ("dependencies", "devDependencies", "peerDependencies"):
+                deps = data.get(section) if isinstance(data, dict) else None
+                if isinstance(deps, dict):
+                    names.update(name.lower() for name in deps)
+            return names
+        if filename == "requirements.txt":
+            names = set()
+            for line in content.splitlines():
+                match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+                if match:
+                    names.add(match.group(1).lower().replace("_", "-"))
+            return names
+        return None
+
+    @staticmethod
+    def _uses_package(dep: str, packages: set) -> bool:
+        """True for the package itself or its add-ons: opencv-python, @azure/storage-blob."""
+        dep = dep.lower().replace("_", "-")
+        return any(
+            p == dep or p.startswith(dep + "-") or p.startswith(dep + "/")
+            or p.startswith("@" + dep + "/")
+            for p in packages
+        )
 
     def _extract_skills_from_deps(self, content: str, filename: str) -> set:
         """Extract skills from dependency file content."""
         found = set()
         content_lower = content.lower()
 
+        packages = self._package_names(content, filename)
         for dep_name, skill_name in self.DEP_TO_SKILL.items():
-            if dep_name.lower() in content_lower:
+            if filename in self.INFRA_FILES and dep_name not in self.INFRA_DEPS:
+                continue
+            if packages is not None:
+                used = self._uses_package(dep_name, packages)
+            else:
+                used = re.search(
+                    r"(?<![a-z0-9_-])" + re.escape(dep_name.lower()) + r"(?![a-z0-9_])",
+                    content_lower,
+                )
+            if used:
                 found.add(skill_name)
 
         if filename == "Dockerfile":
@@ -477,42 +520,18 @@ class GitHubAnalyzer:
         self, readme: str, master_skills: List[str]
     ) -> set:
         """Extract skill mentions from README content."""
-        import re
-        found = set()
-        readme_lower = readme.lower()
-
-        patterns = get_compiled_patterns()
-        if patterns:
-            for skill in master_skills:
-                pat = patterns.get(skill)
-                if pat and pat.search(readme_lower):
-                    found.add(skill)
-        else:
-            for skill in master_skills:
-                pattern = r"\b" + re.escape(skill.lower()) + r"\b"
-                if skill in ("C++", "C#"):
-                    pattern = re.escape(skill.lower())
-                if re.search(pattern, readme_lower):
-                    found.add(skill)
-
-        return found
+        return find_skills(readme) & set(master_skills)
 
     # -----------------------------------------------------------------
     #  Code Quality Analysis — Fetch and analyze actual source files
     # -----------------------------------------------------------------
     async def get_repo_tree(self, username: str, repo_name: str) -> List[Dict]:
         """Fetch the recursive file tree for a repository."""
-        url = f"{self.API_BASE}/repos/{username}/{repo_name}/git/trees/HEAD"
-        try:
-            async with _github_semaphore:
-                client = await self._get_client()
-                response = await client.get(url, params={"recursive": "1"})
-                if response.status_code == 200:
-                    data = response.json()
-                    return data.get("tree", [])
-                return []
-        except (httpx.TimeoutException, httpx.ConnectError):
-            return []
+        response = await self._get(
+            f"{self.API_BASE}/repos/{username}/{repo_name}/git/trees/HEAD",
+            params={"recursive": "1"},
+        )
+        return response.json().get("tree", []) if response else []
 
     def _select_analysis_files(self, tree: List[Dict], max_files: int = 3) -> List[str]:
         """Select the best source code files from a repo tree for quality analysis."""
@@ -544,7 +563,8 @@ class GitHubAnalyzer:
         return [c[0] for c in candidates[:max_files]]
 
     async def analyze_code_quality_from_repos(
-        self, username: str, repos: List[Dict], max_repos: int = 5, max_files_per_repo: int = 3,
+        self, username: str, repos: List[Dict], max_repos: int = 5,
+        max_files_per_repo: int = 3, max_files: int = 15,
     ) -> Dict:
         """
         Fetch and analyze actual source code files from top repos.
@@ -563,31 +583,32 @@ class GitHubAnalyzer:
         trees = await asyncio.gather(*tree_tasks)
 
         # For each repo, select files and fetch content
-        fetch_tasks = []
-        fetch_meta = []  # (repo_name, file_path)
+        fetch_meta = []  # (repo_name, file_path, position within the repo)
         for repo, tree in zip(selected_repos, trees):
             if not tree:
                 continue
             files = self._select_analysis_files(tree, max_files=max_files_per_repo)
-            for file_path in files:
-                fetch_tasks.append(self._get_file_content(username, repo["name"], file_path))
-                fetch_meta.append((repo["name"], file_path))
+            for position, file_path in enumerate(files):
+                fetch_meta.append((repo["name"], file_path, position))
 
-        if not fetch_tasks:
+        if not fetch_meta:
             logger.info("[GitHubAnalyzer] No analyzable source files found")
             return {}
 
-        # Fetch all file contents concurrently (cap at 15)
-        fetch_tasks = fetch_tasks[:15]
-        fetch_meta = fetch_meta[:15]
-        file_contents = await asyncio.gather(*fetch_tasks)
+        # One file per repo first, so a small cap still covers several repos
+        fetch_meta.sort(key=lambda m: m[2])
+        fetch_meta = fetch_meta[:max_files]
+        file_contents = await asyncio.gather(*[
+            self._get_file_content(username, repo_name, path) for repo_name, path, _ in fetch_meta
+        ])
 
         # Analyze each file with LLM
-        for (repo_name, file_path), content in zip(fetch_meta, file_contents):
+        for (repo_name, file_path, _), content in zip(fetch_meta, file_contents):
             if not content or len(content.strip()) < 100:
                 continue
             language = detect_language(file_path)
-            result = analyze_code_quality(
+            result = await asyncio.to_thread(
+                analyze_code_quality,
                 code=content,
                 language=language,
                 context="github",

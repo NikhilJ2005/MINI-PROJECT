@@ -257,6 +257,7 @@ class ReportGenerator:
         # --- Executive Summary ---
         executive_summary = {
             "match_score": match_score,
+            "score_basis": analysis_result.get("score_basis", "resume_and_github"),
             "match_label": self._get_score_label(match_score),
             "total_resume_skills": len(resume_skills),
             "total_github_skills": len(github_skills),

@@ -67,6 +67,7 @@ class SkillGapAnalyzer:
         probabilities: List[float],
         skill_matrix: pd.DataFrame,
         code_quality_score: float = None,
+        github_checked: bool = True,
     ) -> Dict:
         """
         Perform a full skill gap analysis for a candidate against a target role.
@@ -96,6 +97,9 @@ class SkillGapAnalyzer:
             ml_predictions:      Dict with lr_predictions, dt_predictions keys.
             probabilities:    List of LR probability scores per skill.
             skill_matrix:        The skill matrix DataFrame from feature engineering.
+            github_checked:      False when GitHub could not be reached. Resume claims
+                                 then get full credit, because nothing could be
+                                 verified and that is not the candidate's fault.
 
         Returns:
             A comprehensive analysis dict (see structure below).
@@ -160,6 +164,7 @@ class SkillGapAnalyzer:
             elif not in_resume and in_github:
                 status = "unclaimed"
                 unclaimed_required.append(skill)
+                hidden_strengths.append(skill)
             else:
                 status = "missing"
                 missing_required.append(skill)
@@ -193,6 +198,7 @@ class SkillGapAnalyzer:
                 status = "claimed_only"
             elif in_github:
                 status = "demonstrated_only"
+                hidden_strengths.append(skill)
             else:
                 status = "missing"
                 missing_nice_to_have.append(skill)
@@ -217,9 +223,10 @@ class SkillGapAnalyzer:
         strong_count = len(strengths)
         claimed_only_count = len(claims_not_proven)
 
+        claimed_weight = 0.4 if github_checked else 1.0
         if total_required > 0:
             role_fit_score = round(
-                100 * (strong_count * 1.0 + claimed_only_count * 0.4) / total_required, 1
+                100 * (strong_count * 1.0 + claimed_only_count * claimed_weight) / total_required, 1
             )
         else:
             role_fit_score = 0.0
@@ -278,7 +285,12 @@ class SkillGapAnalyzer:
             claim_penalty_score = max(0.0, 100.0 - (unverified_ratio * 50.0))
 
         # Adjust weights when code quality score is available
-        if code_quality_score is not None:
+        if not github_checked:
+            # Drop the GitHub-based signals and rescale the rest to 100.
+            composite_score = min(100.0, round(
+                (match_score * 0.45 + nice_to_have_score * 0.15 + confidence * 0.15) / 0.75, 1
+            ))
+        elif code_quality_score is not None:
             # Normalize code quality from 1-10 scale to 0-100
             cq_normalized = min(100.0, max(0.0, code_quality_score * 10))
             composite_score = min(100.0, round(
@@ -323,6 +335,7 @@ class SkillGapAnalyzer:
         # --- Step 8: Compile and return the full analysis ---
         return {
             "match_score": match_score,
+            "score_basis": "resume_and_github" if github_checked else "resume_only",
             "gap_score": gap_score,
             "confidence": confidence,
             "composite_score": composite_score,
