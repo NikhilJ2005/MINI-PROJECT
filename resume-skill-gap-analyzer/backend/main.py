@@ -31,22 +31,18 @@ from slowapi.util import get_remote_address
 load_dotenv()
 
 from candidate_api import create_candidate_router
-from data.dataset_loader import DatasetLoader
 from jobs_api import create_jobs_router
+from modules import meaning
 from modules.auth import ReportTokens
 from modules.database import Database
-from modules.feature_engineering import FeatureEngineer
 from modules.github_analyzer import GitHubAnalyzer
 from modules.groq_llm import is_available as groq_available
 from modules.job_store import WORKSPACE_DAYS, JobStore
-from modules.ml_model import SkillGapMLModel
-from modules.report_generator import ReportGenerator
 from modules.resume_parser import (
     ResumeParser, compile_skill_patterns, set_compiled_patterns, set_flat_skills, set_skill_aliases,
 )
-from modules.skill_gap_analyzer import SkillGapAnalyzer
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 BACKEND_DIR = Path(__file__).resolve().parent
 ON_RAILWAY = bool(os.getenv("RAILWAY_ENVIRONMENT_NAME") or os.getenv("RAILWAY_ENVIRONMENT"))
 
@@ -72,10 +68,6 @@ class AppState:
     skills_master: Dict[str, List[str]]
     resume_parser: ResumeParser
     github_analyzer: GitHubAnalyzer
-    feature_engineer: FeatureEngineer
-    ml_model: SkillGapMLModel
-    skill_gap_analyzer: SkillGapAnalyzer
-    report_generator: ReportGenerator
     db: Database
     jobs: JobStore
     tokens: ReportTokens
@@ -101,20 +93,13 @@ def start_up() -> None:
 
     state.resume_parser = ResumeParser()
     state.github_analyzer = GitHubAnalyzer(github_token=os.getenv("GITHUB_TOKEN") or None)
-    state.feature_engineer = FeatureEngineer()
-    state.skill_gap_analyzer = SkillGapAnalyzer(skills_master=state.skills_master)
-    state.report_generator = ReportGenerator()
 
     state.db = Database()
     state.jobs = JobStore(state.db)
     state.tokens = ReportTokens(
         os.getenv("SECRET_KEY") or state.db.get_or_create_setting("secret_key", secrets.token_urlsafe(32)))
 
-    state.ml_model = SkillGapMLModel()
-    if not state.ml_model.load_models():
-        logger.info("No saved models found, so training them now")
-        X, y, source = DatasetLoader().load_training_data()
-        state.ml_model.train(X, y, dataset_source=source, use_cross_validation=True)
+    meaning.load()
     logger.info(f"SkillSync {VERSION} is ready (AI {'on' if groq_available() else 'off'})")
 
 
@@ -213,7 +198,10 @@ async def health():
 @app.get("/config")
 def config():
     """Which parts are switched on, to check a deployment at a glance."""
-    return {"version": VERSION, "ai_enabled": groq_available(), "storage": state.db.storage}
+    return {
+        "version": VERSION, "ai_enabled": groq_available(), "meaning_search": meaning.is_available(),
+        "storage": state.db.storage,
+    }
 
 
 app.include_router(create_jobs_router(state, limiter))

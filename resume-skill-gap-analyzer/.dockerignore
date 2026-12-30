@@ -4,7 +4,6 @@ __pycache__
 .git
 .env
 *.db
-datasets/hf_cache
 frontend/node_modules
 frontend/dist
 *.md
@@ -13,3 +12,4 @@ backend/tests
 backend/.pytest_cache
 .vscode
 .idea
+backend/models

@@ -12,8 +12,8 @@ dist/
 *.db
 *.db-shm
 *.db-wal
-resume-skill-gap-analyzer/backend/datasets/
 
 # Editors
 .vscode/
 .idea/
+resume-skill-gap-analyzer/backend/models/

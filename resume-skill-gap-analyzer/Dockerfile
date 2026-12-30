@@ -10,6 +10,7 @@ RUN npm run build
 
 # Stage 2: Python backend + serve frontend static files
 FROM python:3.11-slim AS backend
+ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
@@ -21,6 +22,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl tesseract-
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 RUN python -m spacy download en_core_web_sm
+
+# The model that spots skills described in other words
+COPY backend/fetch_model.py .
+RUN python fetch_model.py
 
 # Copy backend code
 COPY backend/ .

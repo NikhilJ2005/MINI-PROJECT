@@ -18,6 +18,7 @@ Recent graduate who enjoys building small, useful tools. Eager to learn AWS.
 PROJECTS
 Hostel Mess Menu
 - Made a Flask website where 300 students vote on the weekly menu, with data stored in SQLite.
+- Wrote the backend that sends the menu to a classmate's mobile app over HTTP.
 - Shared the code with two classmates using Git.
 
 Bus Tracker

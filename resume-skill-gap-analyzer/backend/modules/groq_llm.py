@@ -271,7 +271,7 @@ def generate_interview_questions(
     target_role: str,
     claimed_skills: List[str],
     missing_skills: List[str],
-    claims_not_proven: List[str],
+    only_mentioned: List[str],
 ) -> Optional[List[Dict]]:
     """
     Generate likely interview questions based on the candidate's profile.
@@ -282,8 +282,8 @@ def generate_interview_questions(
 
     system_prompt = (
         "You are a senior technical interviewer. Generate interview questions tailored to "
-        "this candidate's skill profile. Focus on skills they claim but haven't demonstrated "
-        "(to verify claims) and skills critical to the role. "
+        "this candidate's skill profile. Focus on skills they mention without saying where they "
+        "used them, and skills critical to the role. "
         "Return a JSON object with key 'questions' containing an array of objects, each with: "
         "'question' (the interview question), "
         "'skill' (the skill being tested), "
@@ -294,7 +294,7 @@ def generate_interview_questions(
     user_prompt = (
         f"Target Role: {target_role}\n"
         f"Claimed skills: {', '.join(claimed_skills[:15])}\n"
-        f"Unproven claims (on resume but not GitHub): {', '.join(claims_not_proven[:10])}\n"
+        f"Mentioned without an example: {', '.join(only_mentioned[:10])}\n"
         f"Missing critical skills: {', '.join(missing_skills[:10])}\n"
         f"Generate 5-7 targeted interview questions."
     )
@@ -330,7 +330,8 @@ def generate_recruiter_questions(job_title: str, match: Dict) -> Optional[List[D
     for label, key in (("must-have", "must_have"), ("nice-to-have", "nice_to_have")):
         for s in match[key]:
             if not s["found"]:
-                proof.append(f"- {s['skill']} ({label}): NOT on the resume")
+                proof.append(f"- {s['skill']} ({label}): not named on the resume" + (
+                    f", but this line may describe it: \"{s['line']}\"" if s["line"] else ""))
             else:
                 where = "used in a job or project" if s["from_work"] else "only mentioned"
                 proof.append(f"- {s['skill']} ({label}, {where}): \"{s['line']}\"")

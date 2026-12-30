@@ -127,7 +127,7 @@ def test_opens_a_database_from_the_first_release(tmp_path):
         """)
     db = Database(path)
     candidate = db.insert_candidate({"name": "Old"})
-    analysis = db.insert_analysis({"candidate_id": candidate, "target_role": "Dev", "report": {"a": 1}})
-    assert db.get_analysis(analysis)["report_json"] == {"a": 1}
+    analysis = db.insert_analysis(candidate, {"target_role": "Dev"})
+    assert db.get_analysis(analysis)["report_json"] == {"target_role": "Dev"}
     assert db.get_or_create_setting("k", "first") == "first"
     assert db.get_or_create_setting("k", "second") == "first"

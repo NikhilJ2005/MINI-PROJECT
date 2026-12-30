@@ -41,6 +41,8 @@ def app(tmp_path_factory, new_database):
     new_database(patch, tmp_path_factory.mktemp("data"))
     patch.delenv("GROQ_API_KEY", raising=False)
     patch.setattr(main.limiter, "enabled", False)
+    patch.setattr("modules.meaning.load", lambda: False)  # see test_meaning.py
+    patch.setattr("modules.meaning._search", None)
     with TestClient(main.app) as c:
         yield c
     patch.undo()
@@ -84,7 +86,7 @@ def test_sign_in_needs_no_details_and_opens_a_ranked_sample_job(visitor):
 
 JOB_PATHS = [
     ("GET", ""), ("PUT", ""), ("DELETE", ""), ("GET", "/export"), ("POST", "/applicants"),
-    ("POST", "/applicants/{a}/questions"), ("PATCH", "/applicants/{a}"), ("DELETE", "/applicants/{a}"), ("GET", "/applicants/{a}/resume"),
+    ("POST", "/applicants/{a}/questions"), ("POST", "/applicants/{a}/confirm"), ("PATCH", "/applicants/{a}"), ("DELETE", "/applicants/{a}"), ("GET", "/applicants/{a}/resume"),
 ]
 
 
@@ -93,6 +95,8 @@ def body_for(method, path):
         return {"json": {"title": "Stolen", "skills": SKILLS}}
     if method == "PATCH":
         return {"json": {"status": "reject"}}
+    if path.endswith("/confirm"):
+        return {"json": {"skill": "Python", "confirmed": True}}
     return {"files": {"resume": ("a.txt", b"text")}} if method == "POST" else {}
 
 
@@ -232,7 +236,7 @@ def test_many_uploads_at_once_respect_the_limit_and_do_not_duplicate(visitor, mo
         info = {"name": f"Person {i % 4}", "email": f"p{i % 4}@example.com"}
         together.wait()
         try:
-            store.save_applicant(job, info, "a.txt", f"resume {i}", {})
+            store.save_applicant(job, info, "a.txt", f"resume {i}", match_resume("", SKILLS))
         except job_store.LimitReached:
             pass
 
@@ -350,6 +354,35 @@ def test_ranking_prefers_real_work_over_keyword_lists_and_shares_ties():
 def test_suggest_job_without_a_title(app):
     assert suggest_job("We need someone who knows Python really well.", find_skills) == {
         "title": "", "skills": [{"name": "Python", "must_have": True}]}
+
+
+# ----------------------------------------------------- reworded skills
+def test_confirming_a_suggestion_moves_a_person_up(visitor, monkeypatch):
+    line = "Moved our programs onto machines in the cloud."
+    monkeypatch.setattr("modules.meaning.suggest", lambda lines, skills: {
+        "Docker": lines.index(line)} if "Docker" in skills and line in lines else {})
+    job = visitor.new_job()
+    visitor.upload(job, "First Person\nf@example.com\nPROJECTS\nWrote Python and AWS tools.")
+    second = f"Second Person\ns@example.com\nPROJECTS\nWrote Python tools.\n{line}"
+    person = visitor.upload(job, second).json()["id"]
+    names = [p["name"] for p in visitor.applicants(job)]
+    assert names == ["First Person", "Second Person"]
+    url = f"/jobs/{job}/applicants/{person}"
+    visitor.call("PATCH", url, json={"status": "shortlist"})
+    asked = visitor.call("POST", f"{url}/questions").json()["items"]
+    assert any(line in q["question"] and "Docker" in q["question"] for q in asked)
+
+    result = visitor.call("POST", f"{url}/confirm", json={"skill": "Docker", "confirmed": True}).json()
+    assert [(p["name"], p["match"]["must_met"]) for p in result["applicants"]] == [("Second Person", 2), ("First Person", 1)]
+    # It stays after the skills change, or a newer resume with the same line arrives.
+    visitor.call("PUT", f"/jobs/{job}", json={"title": "Dev", "skills": SKILLS + [{"name": "Go"}]})
+    visitor.upload(job, second + "\nMore text.")
+    assert visitor.applicants(job)[0]["name"] == "Second Person"
+    sheet = openpyxl.load_workbook(io.BytesIO(visitor.call("GET", f"/jobs/{job}/export").content))["Proof"]
+    assert "Confirmed by you, worded differently" in {r[3].value for r in sheet.iter_rows()}
+    visitor.call("POST", f"{url}/confirm", json={"skill": "Docker", "confirmed": False})
+    assert visitor.applicants(job)[0]["name"] == "First Person"
+    assert visitor.call("POST", f"{url}/confirm", json={"skill": "AWS", "confirmed": True}).status_code == 404
 
 
 # ---------------------------------------------------- interview questions

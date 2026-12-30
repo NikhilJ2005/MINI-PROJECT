@@ -86,6 +86,7 @@
   --color-demonstrated: #2563eb;
   --color-demonstrated-bg: #dbeafe;
   --color-missing: #c81e1e;
+  --color-check: #92500a;
   --color-missing-bg: #fee2e2;
 }
 
@@ -107,6 +108,7 @@
   --text-dark: #e2e8f0;
   --text-gray: #a9b7ca;
   --color-missing: #f87171;
+  --color-check: #fbbf24;
   --color-strong: #4ade80;
   --color-claimed-bg: #fef3c7;
   --text-light: #ffffff;

@@ -40,6 +40,8 @@ def client(tmp_path, monkeypatch, github, new_database):
     new_database(monkeypatch, tmp_path)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setattr(main.limiter, "enabled", False)
+    monkeypatch.setattr("modules.meaning.load", lambda: False)  # see test_meaning.py
+    monkeypatch.setattr("modules.meaning._search", None)
     with TestClient(main.app) as c:
         monkeypatch.setattr(main.state.github_analyzer, "analyze_github_profile", github.analyze)
         yield c
@@ -103,7 +105,7 @@ def test_other_sites_cannot_call_the_api(client):
 
 
 def test_config_shows_no_secrets(client, monkeypatch):
-    assert set(client.get("/config").json()) == {"version", "ai_enabled", "storage"}
+    assert set(client.get("/config").json()) == {"version", "ai_enabled", "meaning_search", "storage"}
 
 
 # ----------------------------------------------------------------- checks
@@ -154,8 +156,8 @@ def test_check_against_a_pasted_job_description(client):
     must = {s["skill"]: (s["found"], s["from_work"], s["via"]) for s in result["match"]["must_have"]}
     assert must == {"JavaScript": (False, False, ""), "Kubernetes": (False, False, ""), "Python": (True, True, "Django")}
     assert result["match"]["nice_to_have"][0]["found"]
-    # The older fields agree with it, though the words "learn Kubernetes" are in the resume.
-    assert result["skill_breakdown"]["missing_required"] == ["JavaScript", "Kubernetes"]
+    # "Eager to learn Kubernetes" does not put it on the resume.
+    assert "Kubernetes" not in result["resume_skills"] and "Python" in result["resume_skills"]
 
 
 @pytest.mark.parametrize("fields,status", [
@@ -177,14 +179,19 @@ def test_what_to_fix_first(client, github, monkeypatch):
     assert fixes == ["Add JavaScript", "Missing: Kubernetes", "Show where you used Python", "Add your email address"]
     monkeypatch.setattr("modules.resume_parser.read_scan", lambda *a: RESUME)
     assert "not a scan" in analyze(client, text=b"picture", name="me.png").json()["fixes"][0]["title"]
+    monkeypatch.setattr("modules.meaning.suggest", lambda lines, skills: {"Kubernetes": 0})
+    worded = "Asha Verma\nasha@example.com\nPROJECTS\nRan our programs across many machines.\nBuilt a JS site in Python."
+    fix = analyze(client, role="", text=worded, description=JD).json()["fixes"][0]
+    assert fix["title"] == "If this is Kubernetes, say so"
+    monkeypatch.setattr("modules.meaning.suggest", lambda lines, skills: {})
     perfect = "Asha Verma\nasha@example.com\nPROJECTS\nBuilt a JS site on Kubernetes in Python.\n"
     assert analyze(client, role="", text=perfect, description=JD).json()["fixes"] == []
 
 
 def test_job_roles_and_how_it_works(client):
     assert ROLE in client.get("/job-roles").json()["job_roles"]
-    info = client.get("/how-it-works").json()
-    assert "simulated" in info["training_explanation"] and info["lr_accuracy"] > 90
+    score = client.get("/how-it-works").json()["meaning_search"]["test"]
+    assert 0 < score["found"] < score["to_find"] and score["false_alarms"] > 0
 
 
 # -------------------------------------------------------------------- PDF
@@ -254,7 +261,7 @@ def test_ai_never_adds_skills_to_a_resume(client, fake_groq):
     result = analyze(client).json()
     assert result["ai_feedback"]["resume_tips"] == ["Tip"]
     assert result["resume_skills"] == without["resume_skills"]
-    assert result["executive_summary"]["match_score"] == 85.7
+    assert result["match"] == without["match"]
 
 
 def test_made_up_numbers_are_dropped_from_suggested_lines():

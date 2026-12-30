@@ -88,13 +88,7 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
                     target_role TEXT NOT NULL,
-                    match_score DOUBLE PRECISION DEFAULT 0,
-                    gap_score DOUBLE PRECISION DEFAULT 0,
-                    confidence DOUBLE PRECISION DEFAULT 0,
-                    composite_score DOUBLE PRECISION DEFAULT 0,
                     report_json TEXT DEFAULT '{}',
-                    github_skills TEXT DEFAULT '[]',
-                    missing_skills TEXT DEFAULT '[]',
                     analyzed_at DOUBLE PRECISION NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS app_settings (
@@ -103,8 +97,6 @@ class Database:
                 );
                 CREATE INDEX IF NOT EXISTS idx_analyses_candidate ON analyses(candidate_id);
             """)
-            # Added after the first release.
-            conn.add_column("analyses", "composite_score", "DOUBLE PRECISION DEFAULT 0")
 
     def get_or_create_setting(self, key: str, default: str) -> str:
         """Return the stored value, saving `default` first if there is none."""
@@ -133,21 +125,12 @@ class Database:
         with self._single() as conn:
             return conn.execute("DELETE FROM candidates WHERE created_at < ?", (cutoff,)).rowcount
 
-    def insert_analysis(self, analysis: Dict) -> int:
+    def insert_analysis(self, candidate_id: int, report: Dict) -> int:
         with self._connect() as conn:
-            return conn.insert("""
-                INSERT INTO analyses
-                    (candidate_id, target_role, match_score, gap_score, confidence, composite_score,
-                     report_json, github_skills, missing_skills, analyzed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                analysis["candidate_id"], analysis["target_role"],
-                *(analysis.get(f, 0) for f in ("match_score", "gap_score", "confidence", "composite_score")),
-                json.dumps(analysis.get("report", {})),
-                json.dumps(analysis.get("github_skills", [])),
-                json.dumps(analysis.get("missing_skills", [])),
-                time.time(),
-            ))
+            return conn.insert(
+                "INSERT INTO analyses (candidate_id, target_role, report_json, analyzed_at) VALUES (?, ?, ?, ?)",
+                (candidate_id, report["target_role"], json.dumps(report), time.time()),
+            )
 
     def get_analysis(self, analysis_id: int) -> Optional[Dict]:
         with self._single() as conn:

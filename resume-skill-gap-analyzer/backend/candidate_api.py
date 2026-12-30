@@ -6,8 +6,11 @@ skills as verified, and AI writes tips. Neither changes the result.
 """
 
 import asyncio
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, List, Tuple
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
@@ -18,11 +21,13 @@ from modules.groq_llm import (
     generate_ai_feedback, generate_interview_questions, generate_learning_path,
     is_available as groq_available,
 )
+from modules.learning import learning_plan
 from modules.resume_match import match_resume
 from modules.resume_parser import hide_contact_details
 from modules.web_search import enrich_learning_path, is_available as serper_available
 from pdf_report import build_pdf
 
+_EVALUATION = Path(__file__).resolve().parent / "evaluation" / "result.json"
 _GITHUB_NAME = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?")
 
 
@@ -36,13 +41,18 @@ def things_to_fix(match: Dict, github_skills: List[str], info: Dict, scanned: bo
 
     fixes = []
     missing = [s for s in match["must_have"] if not s["found"]]
-    hidden = [s for s in missing if s["skill"] in github_skills]
-    absent = [s for s in missing if s["skill"] not in github_skills]
+    reworded = [s for s in missing if s["possible"]]
+    hidden = [s for s in missing if s["skill"] in github_skills and not s["possible"]]
+    absent = [s for s in missing if s["skill"] not in github_skills and not s["possible"]]
     listed = [s for s in match["must_have"] if s["found"] and not s["from_work"]]
     if scanned:
         fixes.append(("Send a real document, not a scan",
                       "Your resume is a picture. Many companies' software can't read those, and some words "
                       "may be wrong here. Save it as a PDF from Word or Google Docs instead."))
+    for s in reworded:
+        fixes.append((f"If this is {s['skill']}, say so",
+                      f"\u201c{s['possible']['line']}\u201d may describe it, but people and software search for "
+                      "the word itself."))
     if hidden:
         fixes.append((f"Add {names(hidden)}", "It is on your GitHub, but your resume doesn't say so."))
     if absent:
@@ -56,20 +66,23 @@ def things_to_fix(match: Dict, github_skills: List[str], info: Dict, scanned: bo
     return [{"title": title, "detail": detail} for title, detail in fixes]
 
 
-def ai_sections(resume_text: str, job_title: str, match: Dict, analysis: Dict, skills: List[str]) -> Dict:
+def ai_sections(resume_text: str, job_title: str, match: Dict, skills: List[str]) -> Dict:
     """Tips, practice questions and a learning plan, asked for at the same time to save waiting."""
-    found = [s["skill"] for s in match["must_have"] + match["nice_to_have"] if s["found"]]
+    wanted = match["must_have"] + match["nice_to_have"]
+    found = [s["skill"] for s in wanted if s["found"]]
     with ThreadPoolExecutor(3) as pool:
         tasks = {
             "ai_feedback": pool.submit(
                 generate_ai_feedback, resume_text=hide_contact_details(resume_text), target_role=job_title,
-                missing_skills=match["missing"], strengths=found, match_score=analysis["match_score"]),
+                missing_skills=match["missing"], strengths=found,
+                match_score=round(100 * match["must_met"] / match["must_total"])),
             "ai_interview_questions": pool.submit(
                 generate_interview_questions, target_role=job_title, claimed_skills=skills,
-                missing_skills=match["missing"], claims_not_proven=analysis["claims_not_proven"]),
+                missing_skills=match["missing"],
+                only_mentioned=[s["skill"] for s in wanted if s["found"] and not s["from_work"]]),
             "ai_learning_path": pool.submit(
                 generate_learning_path, target_role=job_title, current_skills=skills,
-                missing_skills=analysis["missing_required"] + analysis["missing_nice_to_have"]),
+                missing_skills=[s["skill"] for s in wanted if not s["found"]]),
         }
     sections = {}
     for name, task in tasks.items():
@@ -117,7 +130,7 @@ def create_candidate_router(state, limiter) -> APIRouter:
         return target_role, role["required_skills"], role.get("nice_to_have", [])
 
     async def check_github(username: str) -> Dict:
-        nothing = {"demonstrated_skills": [], "repos_analyzed": 0, "raw_languages": {}, "raw_topics": []}
+        nothing = {"demonstrated_skills": []}
         if not username:
             return {**nothing, "status": "not_provided"}
         if not _GITHUB_NAME.fullmatch(username):
@@ -129,51 +142,39 @@ def create_candidate_router(state, limiter) -> APIRouter:
             return {**nothing, "status": "unavailable"}
 
     def build_report(text: str, scanned: bool, info: Dict, title: str, must: List[str], nice: List[str],
-                     github: Dict, username: str) -> Tuple[Dict, Dict, List[str]]:
-        """Returns (report, analysis, resume_skills)."""
+                     github: Dict) -> Dict:
         match = match_resume(
             text, [{"name": s, "must_have": True} for s in must] + [{"name": s, "must_have": False} for s in nice])
-        found = {s["skill"] for s in match["must_have"] + match["nice_to_have"] if s["found"]}
+        wanted = match["must_have"] + match["nice_to_have"]
         # For this job's skills, the match above has the last word.
-        skills = set(state.resume_parser.extract_skills(text, state.skills_master))
-        skills = sorted((skills - set(must) - set(nice)) | found)
+        others = set(state.resume_parser.extract_skills(text, state.skills_master)) - {s["skill"] for s in wanted}
+        skills = sorted(others | {s["skill"] for s in wanted if s["found"]})
         github_skills = github["demonstrated_skills"]
-
-        matrix = state.feature_engineer.create_skill_matrix(
-            skills, github_skills, must, nice, repos_analyzed=github["repos_analyzed"],
-            skills_master=state.skills_master)
-        X, _ = state.feature_engineer.encode_for_model(matrix)
-        predictions = state.ml_model.predict(X)
-        analysis = state.skill_gap_analyzer.analyze(
-            claimed_skills=skills, demonstrated_skills=github_skills, target_role=title,
-            job_roles_data={title: {"required_skills": must, "nice_to_have": nice}},
-            ml_predictions=predictions, probabilities=predictions["ensemble_probabilities"],
-            skill_matrix=matrix, github_checked=github["status"] == "ok")
-        report = state.report_generator.generate_report(
-            analysis_result=analysis, target_role=title, github_username=username, resume_skills=skills,
-            github_skills=github_skills, model_summary=state.ml_model.get_model_summary(),
-            github_insights_data=github)
-
-        report.update(
-            match=match, candidate_info=info, warnings=github_warning(github),
-            fixes=things_to_fix(match, github_skills, info, scanned))
+        report = {
+            "target_role": title,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "candidate_info": info,
+            "match": match,
+            "fixes": things_to_fix(match, github_skills, info, scanned),
+            "resume_skills": skills,
+            "github_skills": github_skills,
+            "learning_path": learning_plan(
+                match["missing"], [s["skill"] for s in match["nice_to_have"] if not s["found"]]),
+            "warnings": github_warning(github),
+        }
         if groq_available():
-            sections = ai_sections(text, title, match, analysis, skills)
+            sections = ai_sections(text, title, match, skills)
             report.update(sections)
             if not sections:
                 report["warnings"].append("The AI tips could not be written this time. Everything else is complete.")
-        return report, analysis, skills
+        return report
 
-    def save(text: str, filename: str, info: Dict, report: Dict, analysis: Dict, skills: List[str]) -> int:
+    def save(text: str, filename: str, info: Dict, github_username: str, report: Dict) -> int:
         candidate_id = state.db.insert_candidate({
-            **info, "name": info.get("name") or filename, "github_username": report["github_username"],
-            "resume_text": text, "resume_filename": filename, "extracted_skills": skills,
+            **info, "name": info.get("name") or filename, "github_username": github_username,
+            "resume_text": text, "resume_filename": filename, "extracted_skills": report["resume_skills"],
         })
-        return state.db.insert_analysis({
-            **{k: analysis[k] for k in ("match_score", "gap_score", "confidence", "composite_score")},
-            "candidate_id": candidate_id, "target_role": report["target_role"], "report": report,
-            "github_skills": report["github_skills"], "missing_skills": analysis["missing_required"],
-        })
+        return state.db.insert_analysis(candidate_id, report)
 
     def own_analysis(analysis_id: int, x_analysis_token: str = Header("")) -> Dict:
         analysis = None
@@ -214,9 +215,8 @@ def create_candidate_router(state, limiter) -> APIRouter:
         username = github_username.strip() or info.get("github_username", "")
         github = await check_github(username)
         try:
-            report, analysis, skills = await asyncio.to_thread(
-                build_report, text, scanned, info, title, must, nice, github, username)
-            analysis_id = await asyncio.to_thread(save, text, filename, info, report, analysis, skills)
+            report = await asyncio.to_thread(build_report, text, scanned, info, title, must, nice, github)
+            analysis_id = await asyncio.to_thread(save, text, filename, info, username, report)
         except Exception as e:
             logger.exception(f"Check failed: {e}")
             raise HTTPException(500, "The check failed. Please try again.")
@@ -241,12 +241,7 @@ def create_candidate_router(state, limiter) -> APIRouter:
 
     @router.get("/how-it-works")
     def how_it_works():
-        """What the ML models are and how they were tested, for the page that explains the app."""
-        summary = state.ml_model.get_model_summary()
-        importance = summary["feature_importance"].get("dt_importance") or {}
-        return {
-            **{k: summary[k] for k in ("lr_accuracy", "dt_accuracy", "training_explanation")},
-            "top_features": sorted(importance.items(), key=lambda kv: -kv[1])[:5],
-        }
+        """How well the language model did on lines it had never seen, for the page that explains the app."""
+        return {"meaning_search": json.loads(_EVALUATION.read_text(encoding="utf-8"))}
 
     return router

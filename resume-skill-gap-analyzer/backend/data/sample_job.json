@@ -62,7 +62,7 @@
     },
     {
       "filename": "Arjun_Pillai.txt",
-      "text": "Arjun Pillai\narjun.pillai@example.com\n\nSUMMARY\nRecent graduate who enjoys building small, useful tools. Eager to learn Docker and AWS.\n\nPROJECTS\nHostel Mess Menu\n- Made a Flask website where 300 students vote on the weekly menu, with data stored in SQLite.\n- Shared the code with two classmates using Git.\n\nSKILLS\nPython, Flask, SQLite, Git, HTML\n\nEDUCATION\nB.Sc in Computer Science, Example College, 2026\n"
+      "text": "Arjun Pillai\narjun.pillai@example.com\n\nSUMMARY\nRecent graduate who enjoys building small, useful tools. Eager to learn Docker and AWS.\n\nPROJECTS\nHostel Mess Menu\n- Made a Flask website where 300 students vote on the weekly menu, with data stored in SQLite.\n- Wrote the backend that sends the menu to a classmate's mobile app over HTTP.\n- Shared the code with two classmates using Git.\n\nSKILLS\nPython, Flask, SQLite, Git, HTML\n\nEDUCATION\nB.Sc in Computer Science, Example College, 2026\n"
     },
     {
       "filename": "Zoya_Khan.pdf",

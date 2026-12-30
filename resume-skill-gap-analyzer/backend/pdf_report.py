@@ -25,7 +25,10 @@ def _skills(title: str, skills: List[Dict]) -> str:
         return ""
     rows = [f"<h3>{title}</h3>"]
     for s in skills:
-        if not s["found"]:
+        possible = s.get("possible") if not s["found"] else None
+        if possible:
+            kind, label = "some", "Possible match, worded differently"
+        elif not s["found"]:
             kind, label = "bad", "Not found"
         elif s["from_work"]:
             kind, label = "good", "Used in a job or project"
@@ -33,8 +36,9 @@ def _skills(title: str, skills: List[Dict]) -> str:
             kind, label = "some", "Only mentioned"
         through = f" (through {escape(s['via'])})" if s.get("via") else ""
         rows.append(f'<p><b>{escape(s["skill"])}</b>: <span class="{kind}">{label}{through}</span></p>')
-        if s["line"]:
-            rows.append(f'<p class="quote">&ldquo;{escape(s["line"])}&rdquo;</p>')
+        line = possible["line"] if possible else s["line"]
+        if line:
+            rows.append(f'<p class="quote">&ldquo;{escape(line)}&rdquo;</p>')
     return "".join(rows)
 
 

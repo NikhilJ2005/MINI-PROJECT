@@ -41,6 +41,11 @@ jobs:
           cache-dependency-path: resume-skill-gap-analyzer/backend/requirements.txt
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr-eng
       - run: pip install -r requirements.txt && python -m spacy download en_core_web_sm
+      - uses: actions/cache@v4
+        with:
+          path: resume-skill-gap-analyzer/backend/models
+          key: model-${{ hashFiles('resume-skill-gap-analyzer/backend/fetch_model.py') }}
+      - run: python fetch_model.py
       - run: python -m pytest -q tests
         env:
           TEST_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql://test:test@localhost:5432/test' || '' }}
@@ -68,12 +73,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t skillsync resume-skill-gap-analyzer
-      - name: Start it, open the site and read a scan
+      - name: Start it and check that every part is there
         run: |
           docker run -d --name app -p 8000:8000 skillsync
           for i in $(seq 60); do curl -sf localhost:8000/health && break; sleep 1; done
           curl -sf localhost:8000/ | grep -q SkillSync
           curl -sf -X POST localhost:8000/demo/recruiter | grep -q token
+          curl -sf localhost:8000/config | grep -q '"meaning_search":true'
           docker exec app python -c "from modules.ocr import _language_data; assert _language_data()"
       - if: failure()
         run: docker logs app

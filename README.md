@@ -14,6 +14,7 @@ SkillSync ranks resumes for a job and shows the resume line behind every skill. 
 - Paste a job description. The app suggests the skills, and you choose the must-haves
 - Drop in up to 50 resumes at once: PDF, Word, text, scans and photos, or a ZIP
 - See who shows which skill, with the line from their resume
+- Get suggestions for skills described in other words, and count them with one click
 - Compare 2 or 3 people side by side
 - Shortlist people, add notes and get interview questions based on each resume
 - Download everything as an Excel file
@@ -33,7 +34,21 @@ SkillSync ranks resumes for a job and shows the resume line behind every skill. 
 
 There is no hidden score, and the same resume always gets the same result. AI writes tips and questions, but it never ranks anyone, adds a skill or changes a result.
 
-It reads words, not people. It can miss a skill described in an unusual way, and it can't tell whether a claim is true, so a person always decides.
+It can miss a skill, and it can't tell whether a claim is true, so a person always decides.
+
+## Skills described in other words
+
+"Automated our builds and releases" never says CI/CD, so plain matching misses it. A small embedding model (all-MiniLM-L6-v2, running inside the app) compares the meaning of each resume line with short descriptions of 36 skills, and suggests lines that may fit. A suggestion **never counts until a recruiter confirms it**.
+
+Tested on 70 resume lines kept aside until the end, where every line is checked against every skill:
+
+| Method | Skills found (of 49) | Suggestions that were right |
+|--------|------|------|
+| Plain matching | 0 | none made |
+| Word overlap (TF-IDF) | 24 | 11% |
+| **Embedding model** | **22** | **81%** |
+
+The settings were chosen on a separate set of 40 lines. All the lines were written for this project to avoid the usual words, so real resumes may give different results, and plain matching scores 0 here by design. The lines are in `evaluation/lines.py`, and `python -m evaluation.run` repeats the test. An automatic check fails if the published numbers stop being true.
 
 ## Privacy
 
@@ -49,11 +64,9 @@ It reads words, not people. It can miss a skill described in an unusual way, and
 | Backend | Python 3.11, FastAPI |
 | Database | PostgreSQL when hosted, SQLite on a laptop |
 | Reading files | PyMuPDF, python-docx, Tesseract, spaCy |
-| AI (optional) | Groq (gpt-oss) |
-| Machine learning | scikit-learn: Logistic Regression and Decision Tree |
+| Finding reworded skills | all-MiniLM-L6-v2 with ONNX Runtime |
+| Tips and questions (optional) | Groq (gpt-oss) |
 | Hosting | Docker on Railway |
-
-The ML models run on the candidate side as a study. They were trained on simulated profiles and don't change any result. The site's **How it works** page explains them.
 
 ```
 resume-skill-gap-analyzer/
@@ -62,10 +75,13 @@ resume-skill-gap-analyzer/
 │   ├── jobs_api.py         recruiters: jobs, applicants, questions, Excel
 │   ├── candidate_api.py    candidates: check one resume
 │   ├── pdf_report.py       the candidate's PDF
+│   ├── fetch_model.py      downloads the embedding model
+│   ├── evaluation/         labelled lines and the test for it
 │   ├── modules/
 │   │   ├── resume_parser.py   file → text and contact details
 │   │   ├── ocr.py             scans and photos → text
 │   │   ├── resume_match.py    text → skills, proof and rank
+│   │   ├── meaning.py         skills described in other words
 │   │   ├── interview.py       proof → interview questions
 │   │   ├── job_store.py       private workspaces
 │   │   ├── sql.py             Postgres or SQLite
@@ -86,6 +102,7 @@ You need Python 3.11 and Node 22. No accounts or keys are required.
 cd resume-skill-gap-analyzer/backend
 pip install -r requirements.txt
 python -m spacy download en_core_web_sm
+python fetch_model.py
 uvicorn main:app --reload --port 8000
 ```
 
@@ -107,7 +124,7 @@ Or run everything with Docker from `resume-skill-gap-analyzer/` with `docker com
 1. **New Project → Deploy from GitHub repo**, and pick this repo. `railway.json` does the rest.
 2. Add a PostgreSQL database in the same project **and the same region**. In the app's **Variables**, add `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`.
 3. Optional: add `GROQ_API_KEY` and `GITHUB_TOKEN`.
-4. Open `/config` on your site. It should say `"storage": "postgres"`. If it says `"temporary file"`, step 2 is missing and every deploy deletes the data.
+4. Open `/config` on your site. It should say `"storage": "postgres"` and `"meaning_search": true`. If it says `"temporary file"`, step 2 is missing and every deploy deletes the data.
 
 | Variable | Needed? | What it does |
 |----------|---------|--------------|

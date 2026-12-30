@@ -12,6 +12,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from modules.database import Database
+from modules.resume_match import keep_confirmed
 
 WORKSPACE_DAYS = 7
 MAX_JOBS = 10
@@ -180,10 +181,10 @@ class JobStore:
                 (title, description, json.dumps(skills), job_id),
             )
             for row in conn.execute(
-                "SELECT id, resume_text FROM applicants WHERE job_id = ?", (job_id,)
+                "SELECT id, resume_text, match FROM applicants WHERE job_id = ?", (job_id,)
             ).fetchall():
                 conn.execute("UPDATE applicants SET match = ?, questions = '' WHERE id = ?",
-                             (json.dumps(match(row["resume_text"])), row["id"]))
+                             (json.dumps(keep_confirmed(json.loads(row["match"]), match(row["resume_text"]))), row["id"]))
 
     def delete_job(self, job_id: int) -> None:
         with self._single() as conn:
@@ -217,11 +218,13 @@ class JobStore:
         with self._connect() as conn:
             conn.lock("jobs", job_id)
             existing = conn.execute("""
-                SELECT id FROM applicants WHERE job_id = ? AND (
+                SELECT id, match FROM applicants WHERE job_id = ? AND (
                     resume_text = ? OR (email != '' AND lower(email) = lower(?) AND lower(name) = lower(?))
                 )
             """, (job_id, text, info.get("email") or "", info.get("name") or "")).fetchone()
             if existing:
+                match = keep_confirmed(json.loads(existing["match"]), match)
+                values = self._applicant_values(info, filename, text, match, scanned)
                 conn.execute(
                     f"UPDATE applicants SET {', '.join(f'{c} = ?' for c in _APPLICANT_COLUMNS)}, questions = '' WHERE id = ?",
                     (*values, existing["id"]),
@@ -249,6 +252,18 @@ class JobStore:
                 (applicant_id, job_id),
             ).fetchone()
             return self._applicant(row) if row else None
+
+    def change_match(self, job_id: int, applicant_id: int, change) -> Optional[Dict]:
+        """Replace an applicant's match with change(match). Returns it, or None if there was nothing to change."""
+        with self._connect() as conn:
+            conn.lock("jobs", job_id)
+            row = conn.execute(
+                "SELECT match FROM applicants WHERE id = ? AND job_id = ?", (applicant_id, job_id)).fetchone()
+            match = change(json.loads(row["match"])) if row else None
+            if match:
+                conn.execute("UPDATE applicants SET match = ?, questions = '' WHERE id = ?",
+                             (json.dumps(match), applicant_id))
+            return match
 
     def save_questions(self, job_id: int, applicant_id: int, questions: Dict) -> None:
         with self._single() as conn:

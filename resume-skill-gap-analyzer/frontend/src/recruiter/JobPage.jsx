@@ -105,7 +105,7 @@ function JobPage({ jobId }) {
             {shown.map((person) => (
               <Applicant
                 key={person.id} jobId={job.id} person={person} onChange={change}
-                onRemove={load} comparing={picked.includes(person.id)}
+                onRemove={load} onRanked={setData} comparing={picked.includes(person.id)}
                 onCompare={picked.includes(person.id) || picked.length < MAX_COMPARE ? togglePicked : null}
               />
             ))}

@@ -1,0 +1,35 @@
+{
+  "model": "all-MiniLM-L6-v2",
+  "threshold": 0.4,
+  "margin": 0.05,
+  "skills": 36,
+  "test_lines": 70,
+  "practice": {
+    "found": 16,
+    "to_find": 29,
+    "false_alarms": 4,
+    "precision": 0.8,
+    "recall": 0.55
+  },
+  "test": {
+    "found": 22,
+    "to_find": 49,
+    "false_alarms": 5,
+    "precision": 0.81,
+    "recall": 0.45
+  },
+  "test_word_overlap": {
+    "found": 24,
+    "to_find": 49,
+    "false_alarms": 187,
+    "precision": 0.11,
+    "recall": 0.49
+  },
+  "test_plain_matching": {
+    "found": 0,
+    "to_find": 49,
+    "false_alarms": 0,
+    "precision": 0.0,
+    "recall": 0.0
+  }
+}
