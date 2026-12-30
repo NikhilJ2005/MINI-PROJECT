@@ -1,5 +1,5 @@
 # Stage 1: Build React frontend
-FROM node:20-alpine AS frontend-build
+FROM node:22-alpine AS frontend-build
 WORKDIR /app
 COPY frontend/package*.json ./
 RUN npm ci
@@ -13,8 +13,8 @@ FROM python:3.11-slim AS backend
 
 WORKDIR /app
 
-# curl is needed for the healthcheck
-RUN apt-get update && apt-get install -y --no-install-recommends curl && \
+# curl: healthcheck. tesseract-ocr-eng: reading scanned resumes
+RUN apt-get update && apt-get install -y --no-install-recommends curl tesseract-ocr-eng && \
     rm -rf /var/lib/apt/lists/*
 
 # Install Python deps

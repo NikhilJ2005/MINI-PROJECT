@@ -845,9 +845,6 @@ async def analyze(
                 f"GitHub: {github_username} | Role: {target_role}")
 
     filename = resume_file.filename or ""
-    if not filename.lower().endswith((".pdf", ".txt", ".docx")):
-        raise HTTPException(400, "Unsupported file type. Upload .pdf, .docx, or .txt.")
-
     target_role, role_data = await asyncio.to_thread(_job_for_request, target_role, description)
 
     # Parse resume (with size limit)
@@ -1597,10 +1594,10 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
     candidate = state.db.get_candidate(analysis["candidate_id"])
 
     try:
-        import fitz  # PyMuPDF
+        import pymupdf
 
-        doc = fitz.open()
-        WIDTH, HEIGHT = fitz.paper_size("a4")
+        doc = pymupdf.open()
+        WIDTH, HEIGHT = pymupdf.paper_size("a4")
         MARGIN = 50
         TEXT_WIDTH = WIDTH - 2 * MARGIN
 
@@ -1616,7 +1613,7 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
             # Built-in PDF fonts only cover basic Latin characters.
             text = str(text).translate(str.maketrans({"—": "-", "–": "-", "’": "'", "‘": "'", "“": '"', "”": '"', "…": "..."}))
             indent = " " * (len(text) - len(text.lstrip()))
-            average_width = fitz.get_text_length("abcdefghij nopqrst", fontname=font, fontsize=fontsize) / 18
+            average_width = pymupdf.get_text_length("abcdefghij nopqrst", fontname=font, fontsize=fontsize) / 18
             lines = [
                 part
                 for line in text.split("\n")
@@ -1629,7 +1626,7 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
                 if y > HEIGHT - MARGIN - 20:
                     page, y = new_page()
                 page.insert_text(
-                    fitz.Point(MARGIN, y), line,
+                    pymupdf.Point(MARGIN, y), line,
                     fontsize=fontsize, fontname=font, color=color,
                 )
                 y += fontsize + 4
@@ -1639,7 +1636,7 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
             if y > HEIGHT - MARGIN - 20:
                 page, y = new_page()
             page.draw_line(
-                fitz.Point(MARGIN, y), fitz.Point(WIDTH - MARGIN, y),
+                pymupdf.Point(MARGIN, y), pymupdf.Point(WIDTH - MARGIN, y),
                 color=(0.8, 0.8, 0.8), width=0.5,
             )
             y += 12

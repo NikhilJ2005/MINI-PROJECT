@@ -181,7 +181,7 @@ def create_jobs_router(state, limiter) -> APIRouter:
 
     # ------------------------------------------------------------- sign-in
     @router.post("/demo/recruiter")
-    @limiter.limit("30/hour")
+    @limiter.limit("120/hour")  # a whole class can share one address
     def start_recruiter_demo(request: Request):
         """Open a private workspace with a sample job in it. Asks for no personal details."""
         try:
@@ -251,15 +251,15 @@ def create_jobs_router(state, limiter) -> APIRouter:
         if len(data) > MAX_FILE_BYTES:
             raise HTTPException(413, "This file is larger than 10 MB.")
         try:
-            text = state.resume_parser.read_text(data, filename)[:MAX_RESUME_CHARS]
-        except ValueError:
-            raise HTTPException(
-                422, "We could not find any text. It may be a scan or photo, damaged, or not a PDF, Word or text file.")
+            text, scanned = state.resume_parser.read_file(data, filename)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        text = text[:MAX_RESUME_CHARS]
         info = read_resume(text)
         info["name"] = info["name"] or os.path.splitext(filename)[0]
         try:
             applicant_id, updated = store().save_applicant(
-                job["id"], info, filename, text, match_resume(text, job["skills"]))
+                job["id"], info, filename, text, match_resume(text, job["skills"]), scanned)
         except LimitReached as e:
             raise HTTPException(409, str(e))
         logger.info(f"[Jobs] Resume added to job {job['id']} (updated={updated})")

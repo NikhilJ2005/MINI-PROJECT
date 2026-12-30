@@ -168,7 +168,7 @@ def test_unreadable_resume_gives_a_clear_message(client):
     res = client.post("/analyze", files={"resume_file": ("x.pdf", b"not a pdf")},
                       data={"target_role": ROLE})
     assert res.status_code == 422
-    assert "Could not extract text" in res.json()["detail"]
+    assert "could not find any text" in res.json()["detail"]
 
 
 def test_slow_analysis_does_not_block_other_requests(client, monkeypatch):
@@ -200,7 +200,7 @@ def test_candidate_list_leaves_out_resume_text(client, recruiter):
 
 
 def test_resume_only_scores_are_labelled_for_recruiters(client, recruiter, github):
-    import fitz
+    import pymupdf
     github.result = {"status": "unavailable", "demonstrated_skills": [], "error": "rate limit"}
     batch = client.post("/analyze-batch", headers=recruiter, data={"target_role": ROLE},
                         files=[("resume_files", ("a.txt", (RESUME + "github.com/priya\n").encode()))]).json()
@@ -210,7 +210,7 @@ def test_resume_only_scores_are_labelled_for_recruiters(client, recruiter, githu
     csv = client.get(f"/export/batch-csv/{batch['batch_id']}", headers=recruiter).text
     assert csv.strip().endswith("Resume only")
     pdf = client.get(f"/export/pdf/{row['analysis_id']}", headers=recruiter).content
-    assert "GitHub could not be checked" in fitz.open(stream=pdf, filetype="pdf")[0].get_text()
+    assert "GitHub could not be checked" in pymupdf.open(stream=pdf, filetype="pdf")[0].get_text()
 
 
 # ---------------------------------------------------------------- exports
@@ -233,12 +233,12 @@ def test_exports_contain_real_values(client, recruiter):
 
 
 def test_pdf_wraps_long_text_and_survives_unusual_names(client):
-    import fitz
+    import pymupdf
     result = analyze(client, text=RESUME.replace("Priya Sharma", "Łukasz Żółć")).json()
     res = client.get(f"/export/pdf/{result['analysis_id']}",
                      headers={"X-Analysis-Token": result["access_token"]})
     assert res.status_code == 200
-    for page in fitz.open(stream=res.content, filetype="pdf"):
+    for page in pymupdf.open(stream=res.content, filetype="pdf"):
         for block in page.get_text("blocks"):
             assert block[2] <= page.rect.width - 20
 
@@ -286,11 +286,11 @@ def test_a_job_with_only_optional_skills_still_works(client):
 
 
 def test_pdf_shows_the_proof(client):
-    import fitz
+    import pymupdf
 
     def pdf(result):
         res = client.get(f"/export/pdf/{result['analysis_id']}", headers={"X-Analysis-Token": result["access_token"]})
-        return "".join(p.get_text() for p in fitz.open(stream=res.content, filetype="pdf"))
+        return "".join(p.get_text() for p in pymupdf.open(stream=res.content, filetype="pdf"))
     result = analyze(client, text=RESUME + "PROJECTS\nWrote \u201cfast\u201d reports in SQL\n").json()
     text = pdf(result)
     assert "SQL: Used in a job or project" in text and 'Wrote "fast" reports in SQL' in text
@@ -356,6 +356,12 @@ def test_ai_never_adds_skills_to_a_resume(client, fake_groq):
     assert result["ai_feedback"]["resume_tips"] == ["Tip"]
     assert result["resume_skills"] == without["resume_skills"]
     assert result["executive_summary"]["match_score"] == 85.7
+
+
+def test_made_up_numbers_are_dropped_from_suggested_lines():
+    lines = ["Cut costs by 30%", "Served 1,200 users in 2024", "Served [X] users", None, "Kept the books"]
+    assert groq_llm.keep_known_facts(lines, "Served 1200 users, 2024") == lines[1:3] + lines[4:]
+    assert groq_llm.keep_known_facts("junk", "") == []
 
 
 def test_contact_details_are_not_sent_to_the_ai(client, fake_groq):

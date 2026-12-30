@@ -253,6 +253,15 @@ def test_hidden_null_characters_are_dropped(visitor):
     assert visitor.applicants(job)[0]["name"] == "Asha Verma"
 
 
+def test_applicants_read_from_a_scan_are_marked(visitor, monkeypatch):
+    job = visitor.new_job()
+    monkeypatch.setattr("modules.resume_parser.read_scan", lambda data, kind: RESUME)
+    assert visitor.upload(job, b"picture", "photo.jpg").status_code == 200
+    assert visitor.applicants(job)[0]["scanned"] is True
+    visitor.upload(job)  # the same person sends the real file
+    assert [p["scanned"] for p in visitor.applicants(job)] == [False]
+
+
 def test_decisions_survive_a_newer_resume(visitor):
     job = visitor.new_job()
     first = visitor.upload(job).json()["id"]
@@ -273,11 +282,13 @@ def test_decisions_survive_a_newer_resume(visitor):
 
 @pytest.mark.parametrize("name,data", [
     ("scan.pdf", b"%PDF-1.4 broken"), ("photo.png", b"\x89PNG"), ("empty.txt", b""), ("fake.docx", b"zip?"),
+    ("tool.exe", b"MZ"),
 ])
 def test_unreadable_files_get_a_clear_message(visitor, name, data):
     job = visitor.new_job()
     res = visitor.upload(job, data, name)
-    assert res.status_code == 422 and "could not find any text" in res.json()["detail"]
+    assert res.status_code == 422
+    assert ("could not find any text" in res.json()["detail"]) == (name != "tool.exe")
     assert visitor.applicants(job) == []
 
 

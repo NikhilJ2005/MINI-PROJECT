@@ -19,12 +19,12 @@ MAX_APPLICANTS = 100
 MAX_STORAGE_BYTES = 400 * 1024 * 1024
 
 _CONTACT_FIELDS = ("name", "email", "phone", "education", "linkedin_url", "github_url")
-_APPLICANT_COLUMNS = (*_CONTACT_FIELDS, "filename", "resume_text", "match")
+_APPLICANT_COLUMNS = (*_CONTACT_FIELDS, "filename", "resume_text", "match", "scanned")
 _INSERT_APPLICANT = (
     f"INSERT INTO applicants (job_id, {', '.join(_APPLICANT_COLUMNS)}, created_at) "
     f"VALUES ({', '.join('?' * (len(_APPLICANT_COLUMNS) + 2))})"
 )
-_SUMMARY_COLUMNS = ("id", *_CONTACT_FIELDS, "filename", "match", "status", "notes", "questions", "created_at")
+_SUMMARY_COLUMNS = ("id", *_CONTACT_FIELDS, "filename", "scanned", "match", "status", "notes", "questions", "created_at")
 
 
 class LimitReached(Exception):
@@ -71,6 +71,7 @@ class JobStore:
                 CREATE INDEX IF NOT EXISTS idx_applicants_job ON applicants(job_id);
             """)
             conn.add_column("applicants", "questions", "TEXT NOT NULL DEFAULT ''")
+            conn.add_column("applicants", "scanned", "INTEGER NOT NULL DEFAULT 0")
 
     # ----------------------------------------------------------- workspaces
     @staticmethod
@@ -193,14 +194,18 @@ class JobStore:
     def _applicant(row) -> Dict:
         applicant = dict(row)
         applicant["match"] = json.loads(applicant["match"])
+        applicant["scanned"] = bool(applicant["scanned"])
         applicant["questions"] = json.loads(applicant["questions"] or "null")
         return applicant
 
     @staticmethod
-    def _applicant_values(info: Dict, filename: str, text: str, match: Dict) -> List:
-        return [info.get(f) or "" for f in _CONTACT_FIELDS] + [filename, text, json.dumps(match)]
+    def _applicant_values(info: Dict, filename: str, text: str, match: Dict, scanned=False) -> List:
+        return [info.get(f) or "" for f in _CONTACT_FIELDS] + [
+            filename, text, json.dumps(match), int(scanned)]
 
-    def save_applicant(self, job_id: int, info: Dict, filename: str, text: str, match: Dict) -> Tuple[int, bool]:
+    def save_applicant(
+        self, job_id: int, info: Dict, filename: str, text: str, match: Dict, scanned=False,
+    ) -> Tuple[int, bool]:
         """
         Add an applicant. Returns (id, updated).
 
@@ -208,7 +213,7 @@ class JobStore:
         text) replaces the old one and keeps the recruiter's decision and notes. Interview
         questions were about the old resume, so they are cleared.
         """
-        values = self._applicant_values(info, filename, text, match)
+        values = self._applicant_values(info, filename, text, match, scanned)
         with self._connect() as conn:
             conn.lock("jobs", job_id)
             existing = conn.execute("""
