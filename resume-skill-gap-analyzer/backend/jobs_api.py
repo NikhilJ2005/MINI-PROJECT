@@ -17,6 +17,7 @@ from openpyxl.styles import Alignment, Font
 from pydantic import BaseModel, Field
 
 from modules.groq_llm import generate_jd_skills_extraction
+from modules.interview import write_questions
 from modules.job_store import WORKSPACE_DAYS, JobStore, LimitReached
 from modules.resume_match import canonical_skill, match_resume, rank, suggest_job
 from modules.resume_parser import find_skills
@@ -81,6 +82,14 @@ def _add_ai_skills(suggestion: Dict, description: str) -> None:
                 suggestion["skills"].append({"name": name, "must_have": must_have})
 
 
+def read_job_description(description: str) -> Dict:
+    """Suggest a title and up to 40 skills from a job description."""
+    suggestion = suggest_job(description, find_skills)
+    suggestion["skills"] = suggestion["skills"][:40]
+    _add_ai_skills(suggestion, description)
+    return suggestion
+
+
 def _build_excel(job: Dict, applicants: List[Dict]) -> bytes:
     book = Workbook()
     people, proof = book.active, book.create_sheet("Proof")
@@ -118,6 +127,14 @@ def _build_excel(job: Dict, applicants: List[Dict]) -> bytes:
         s["line"],
     ] for a in applicants for label, key in (("Must-have", "must_have"), ("Nice-to-have", "nice_to_have"))
         for s in a["match"][key]], [24, 20, 14, 26, 90])
+
+    questions = [
+        [a["name"], q["skill"], q["question"], q["listen_for"]]
+        for a in applicants if a["questions"] for q in a["questions"]["items"]
+    ]
+    if questions:
+        fill(book.create_sheet("Interview questions"),
+             ["Name", "Skill", "Question", "Listen for"], questions, [24, 20, 80, 50])
 
     buffer = io.BytesIO()
     book.save(buffer)
@@ -187,10 +204,7 @@ def create_jobs_router(state, limiter) -> APIRouter:
     @limiter.limit("20/minute")
     def suggest_skills(request: Request, body: SuggestBody):
         """Read a job description and suggest a title and skills. The recruiter has the last word."""
-        suggestion = suggest_job(body.description, find_skills)
-        suggestion["skills"] = suggestion["skills"][:40]
-        _add_ai_skills(suggestion, body.description)
-        return suggestion
+        return read_job_description(body.description)
 
     @router.post("/jobs", status_code=201)
     @limiter.limit("30/minute")
@@ -259,6 +273,19 @@ def create_jobs_router(state, limiter) -> APIRouter:
         if not store().update_applicant(job["id"], applicant_id, changes):
             raise HTTPException(404, "That applicant was not found.")
         return changes
+
+    @router.post("/jobs/{job_id}/applicants/{applicant_id}/questions")
+    @limiter.limit("20/minute")
+    def interview_questions(request: Request, applicant_id: int, job: Dict = Depends(own_job)):
+        """Write interview questions for someone on the shortlist, and keep them."""
+        applicant = store().get_applicant(job["id"], applicant_id)
+        if not applicant:
+            raise HTTPException(404, "That applicant was not found.")
+        if applicant["status"] != "shortlist":
+            raise HTTPException(409, "Shortlist this person first.")
+        questions = write_questions(job["title"], applicant["match"])
+        store().save_questions(job["id"], applicant_id, questions)
+        return questions
 
     @router.get("/jobs/{job_id}/applicants/{applicant_id}/resume")
     def get_resume(applicant_id: int, job: Dict = Depends(own_job)):

@@ -66,11 +66,11 @@ RECRUITER_ENDPOINTS = [
     ("GET", "/batch/1"), ("GET", "/export/batch-csv/1"), ("GET", "/export/candidates-csv"),
     ("POST", "/compare"), ("POST", "/analyze-batch"), ("POST", "/analyze-code-files"),
     ("POST", "/code-challenge/submit"), ("POST", "/model-retrain"), ("GET", "/session"),
-    ("GET", "/model-metrics"), ("GET", "/dataset-status"),
+    ("GET", "/model-metrics"), ("GET", "/dataset-status"), ("POST", "/parse-job-description"),
 ]
 PUBLIC_ENDPOINTS = {
     "/health", "/api/health", "/api/info", "/config", "/login", "/job-roles", "/skills-master",
-    "/analyze", "/analyze-text", "/parse-job-description", "/code-challenge",
+    "/analyze", "/analyze-text", "/how-it-works", "/code-challenge",
     "/challenge/problems", "/challenge/problem/{problem_id}", "/challenge/submit",
     "/demo/recruiter", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/{full_path:path}",
 }
@@ -247,32 +247,64 @@ def test_pdf_wraps_long_text_and_survives_unusual_names(client):
 JD = "Required: JS, k8s and Python\nNice to have: Docker"
 
 
-def test_jd_parser_returns_real_skill_names(client):
-    result = client.post("/parse-job-description", json={"description": JD}).json()
-    assert result["required_skills"] == ["JavaScript", "Kubernetes", "Python"]
-    assert result["nice_to_have"] == ["Docker"]
-
-
-def test_only_recruiters_save_roles_and_built_in_roles_are_safe(client, recruiter):
+def test_roles_from_a_job_description_are_for_password_users_only(client, recruiter):
     def names():
         return [r["name"] for r in client.get("/job-roles").json()["job_roles"]]
     body = {"description": JD, "role_name": "My Role"}
-    assert client.post("/parse-job-description", json=body).json()["added_to_roles"] is False
-    assert "My Role" not in names()
-    assert client.post("/parse-job-description", json=body, headers=recruiter).json()["added_to_roles"]
-    assert "My Role" in names()
-    assert "My Role" in main.state.db.get_custom_roles()
+    assert client.post("/parse-job-description", json=body).status_code == 401
+    result = client.post("/parse-job-description", json=body, headers=recruiter).json()
+    assert result["required_skills"] == ["JavaScript", "Kubernetes", "Python"]
+    assert result["nice_to_have"] == ["Docker"]
+    assert "My Role" in names() and "My Role" in main.state.db.get_custom_roles()
     clash = client.post("/parse-job-description", headers=recruiter,
                         json={"description": JD, "role_name": ROLE})
     assert clash.status_code == 400
 
 
-def test_candidate_can_analyze_against_their_own_role(client):
-    role = json.dumps({"required_skills": ["Python", "NotASkill"], "nice_to_have": []})
-    result = analyze(client, role="Mine", custom_role=role).json()
-    assert result["executive_summary"]["match_score"] == 100
-    assert analyze(client, role="Mine").status_code == 400
-    assert analyze(client, role="Mine", custom_role="{bad").status_code == 400
+def test_candidate_can_check_against_a_pasted_job_description(client):
+    text = "Asha Verma\nasha@example.com\nPROJECTS\nBuilt a shop with Django.\nSKILLS\nDocker\nEager to learn Kubernetes"
+    result = analyze(client, role="", text=text, description=f"Web Developer\n{JD}\nTally is a plus").json()
+    assert result["target_role"] == "Web Developer"
+    must = {s["skill"]: (s["found"], s["from_work"], s["via"]) for s in result["match"]["must_have"]}
+    assert must == {"JavaScript": (False, False, ""), "Kubernetes": (False, False, ""), "Python": (True, True, "Django")}
+    assert result["match"]["nice_to_have"][0]["found"]
+    # The older fields agree with it, though the words "Kubernetes" and "learn" are in the resume.
+    assert result["executive_summary"]["match_score"] == 33.3
+    assert result["skill_breakdown"]["missing_required"] == ["JavaScript", "Kubernetes"]
+
+
+@pytest.mark.parametrize("fields,status", [
+    ({}, 400), ({"role": "Astronaut"}, 400), ({"role": "", "description": "Be nice and work hard."}, 422),
+])
+def test_a_check_needs_a_job(client, fields, status):
+    assert analyze(client, **{"role": "", **fields}).status_code == status
+
+
+def test_a_job_with_only_optional_skills_still_works(client):
+    result = analyze(client, role="", description="Nice to have:\nPython\nSQL").json()
+    assert result["match"]["must_total"] == 2 and result["target_role"]
+
+
+def test_pdf_shows_the_proof(client):
+    import fitz
+
+    def pdf(result):
+        res = client.get(f"/export/pdf/{result['analysis_id']}", headers={"X-Analysis-Token": result["access_token"]})
+        return "".join(p.get_text() for p in fitz.open(stream=res.content, filetype="pdf"))
+    result = analyze(client, text=RESUME + "PROJECTS\nWrote \u201cfast\u201d reports in SQL\n").json()
+    text = pdf(result)
+    assert "SQL: Used in a job or project" in text and 'Wrote "fast" reports in SQL' in text
+    assert "Accuracy" not in text and "Confidence" not in text
+    # Reports saved before version 2 still open.
+    with main.state.db._connect() as conn:
+        old = {k: v for k, v in result.items() if k != "match"}
+        conn.execute("UPDATE analyses SET report_json = ?", (json.dumps(old),))
+    assert "SQL: Only mentioned" in pdf(result)
+
+
+def test_how_it_works_is_honest_about_the_models(client):
+    info = client.get("/how-it-works").json()
+    assert "simulated" in info["training_explanation"] and info["lr_accuracy"] > 90
 
 
 # ---------------------------------------------------------------- AI
@@ -324,6 +356,15 @@ def test_ai_never_adds_skills_to_a_resume(client, fake_groq):
     assert result["ai_feedback"]["resume_tips"] == ["Tip"]
     assert result["resume_skills"] == without["resume_skills"]
     assert result["executive_summary"]["match_score"] == 85.7
+
+
+def test_contact_details_are_not_sent_to_the_ai(client, fake_groq):
+    fake = fake_groq(json.dumps({"resume_tips": ["Tip"], "overall_advice": "Good"}))
+    analyze(client, text=RESUME + "+91 98765 43210\nExperience 2023 - 2026 at Acme\n")
+    sent = json.dumps([c["messages"] for c in fake.calls])
+    assert len(fake.calls) == 3 and "2023 - 2026" in sent
+    for secret in ("priya@example.com", "555 123 4567", "98765", "linkedin.com"):
+        assert secret not in sent
 
 
 def test_report_says_when_ai_is_down(client, fake_groq):
