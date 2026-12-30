@@ -39,8 +39,8 @@ export async function apiJson(path, options) {
 }
 
 /** Fetch a file and save it, using the name the server gave it. */
-export async function downloadFile(path, fallbackName) {
-  const res = await apiFetch(path);
+export async function downloadFile(path, fallbackName, headers) {
+  const res = await apiFetch(path, { headers });
   const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "")?.[1];
   const url = URL.createObjectURL(await res.blob());
   const link = document.createElement("a");

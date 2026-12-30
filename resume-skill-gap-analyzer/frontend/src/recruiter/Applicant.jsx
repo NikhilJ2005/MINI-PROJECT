@@ -1,35 +1,69 @@
 import { useState } from "react";
 import { apiJson } from "../api";
+import SkillProof, { Dots } from "../SkillProof";
 import { showToast } from "../Toast";
 
 const DECISIONS = [["shortlist", "Shortlist"], ["maybe", "Maybe"], ["reject", "Reject"]];
 
-function SkillProof({ title, skills }) {
-  if (!skills.length) return null;
+function Questions({ url, person, onChange }) {
+  const [busy, setBusy] = useState(false);
+  const { questions } = person;
+
+  if (person.status !== "shortlist") {
+    return <p className="muted">Shortlist {person.name} to get interview questions.</p>;
+  }
+
+  const write = async () => {
+    setBusy(true);
+    try {
+      onChange(person.id, { questions: await apiJson(`${url}/questions`, { method: "POST" }) });
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    const text = questions.items.map((q, i) => `${i + 1}. ${q.question}\n   Listen for: ${q.listen_for}`).join("\n\n");
+    try {
+      await navigator.clipboard.writeText(`Interview questions for ${person.name}\n\n${text}`);
+      showToast("Questions copied");
+    } catch {
+      showToast("Your browser blocked copying. Select the text instead.", "error");
+    }
+  };
+
+  if (!questions) {
+    return (
+      <button className="btn btn-primary" disabled={busy} onClick={write}>
+        {busy ? "Writing questions..." : "Get interview questions"}
+      </button>
+    );
+  }
   return (
-    <div>
-      <h4>{title}</h4>
-      <ul className="proof">
-        {skills.map((s) => {
-          const kind = !s.found ? "missing" : s.from_work ? "used" : "listed";
-          const label = { missing: "Not found", used: "Used in a job or project", listed: "Only mentioned" }[kind];
-          return (
-            <li key={s.skill} className={`proof-${kind}`}>
-              <p>
-                <span className="proof-icon" aria-hidden="true">{{ missing: "✕", used: "✓", listed: "○" }[kind]}</span>
-                <strong>{s.skill}</strong> <span className="muted">{label}{s.via && ` (through ${s.via})`}</span>
-              </p>
-              {s.found && <blockquote>{s.line}</blockquote>}
-            </li>
-          );
-        })}
-      </ul>
+    <div className="questions">
+      <h4>Interview questions</h4>
+      <p className="muted">
+        {questions.source === "ai"
+          ? "Written by AI from this resume and job. Read them before you use them."
+          : "Put together from this resume. The AI wasn't available."}
+      </p>
+      <ol>
+        {questions.items.map((q, i) => (
+          <li key={i}>
+            <strong>{q.question}</strong>
+            {q.listen_for && <p className="muted">Listen for: {q.listen_for}</p>}
+          </li>
+        ))}
+      </ol>
+      <button className="btn" onClick={copy}>Copy questions</button>
     </div>
   );
 }
 
 /** One person: rank, must-haves met, the decision, and the proof when opened. */
-function Applicant({ jobId, person, onChange, onRemove }) {
+function Applicant({ jobId, person, onChange, onRemove, comparing, onCompare }) {
   const [open, setOpen] = useState(false);
   const [notes, setNotes] = useState(person.notes);
   const [resume, setResume] = useState("");
@@ -79,11 +113,7 @@ function Applicant({ jobId, person, onChange, onRemove }) {
           <span className="applicant-name">{person.name}</span>
           <span className="must-met">
             <strong>{match.must_met} of {match.must_total}</strong> must-haves
-            <span className="dots" aria-hidden="true">
-              {match.must_have.map((s) => (
-                <i key={s.skill} className={!s.found ? "" : s.from_work ? "used" : "listed"} />
-              ))}
-            </span>
+            <Dots skills={match.must_have} />
           </span>
           <span className="muted">
             {match.missing.length > 0 && <span className="missing">Missing: {match.missing.join(", ")}. </span>}
@@ -101,6 +131,13 @@ function Applicant({ jobId, person, onChange, onRemove }) {
               {label}
             </button>
           ))}
+          <label className="check" title="Pick 2 or 3 people to compare">
+            <input
+              type="checkbox" checked={comparing} disabled={!onCompare}
+              onChange={() => onCompare(person.id)} aria-label={`Compare ${person.name}`}
+            />
+            Compare
+          </label>
         </div>
       </div>
 
@@ -117,6 +154,7 @@ function Applicant({ jobId, person, onChange, onRemove }) {
             <SkillProof title="Must-have" skills={match.must_have} />
             <SkillProof title="Nice-to-have" skills={match.nice_to_have} />
           </div>
+          <Questions url={url} person={person} onChange={onChange} />
           <label className="form-label" htmlFor={`notes-${person.id}`}>Notes</label>
           <textarea
             id={`notes-${person.id}`} className="text-input" rows={2} maxLength={2000} value={notes}

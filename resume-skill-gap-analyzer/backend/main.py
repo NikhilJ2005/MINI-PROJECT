@@ -761,6 +761,7 @@ async def app_info():
             "Job matching with ML-based scoring",
             "GitHub profile analysis for demonstrated skills",
             "Jobs with ranked applicants and the resume line behind each skill",
+            "Side-by-side comparison and interview questions for the shortlist",
             "LLM-powered AI feedback and interview questions",
             "AI-generated learning paths for skill improvement",
             "Data kept in Postgres, or SQLite when running locally",

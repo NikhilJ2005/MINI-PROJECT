@@ -12,11 +12,15 @@ SkillSync ranks resumes against a job and shows the resume line behind every ski
 - Paste a job description. The app suggests the skills, and you choose the must-haves
 - Drop in up to 50 resumes at once: PDF, Word, text or a ZIP
 - Get a ranked list with must-haves met, what is missing, and the proof for each skill
-- Mark people as Shortlist, Maybe or Reject, add notes, and download an Excel file
+- Mark people as Shortlist, Maybe or Reject, and add notes
+- Compare 2 or 3 people side by side
+- Get interview questions for each shortlisted person, based on their own resume
+- Download it all as an Excel file
 
 **For candidates**
-- See which skills a role needs that your resume does not show
-- Get AI resume tips, likely interview questions and a learning path (needs a Groq key)
+- Add your resume and paste the job description, or pick a common role
+- See the same check a recruiter sees, and what to fix first
+- Get AI resume tips, practice questions and a learning plan (needs a Groq key), and a PDF of the result
 - Skills found on your GitHub are marked as verified. GitHub never lowers a score
 
 **Demo sign-in:** one click, with no email or password. Each visitor gets a private workspace that is deleted after 7 days.
@@ -43,9 +47,10 @@ React (Vite) ──► FastAPI
                   ├── jobs_api.py       jobs, applicants, decisions, Excel export
                   │     ├── resume_parser.py   file → text, name, contact details
                   │     ├── resume_match.py    text → skills, proof and rank
+                  │     ├── interview.py       proof → interview questions
                   │     └── job_store.py       private workspaces (Postgres or SQLite)
                   └── main.py           candidate analysis
-                        └── parser → GitHub → ML models → gap analysis → Groq (optional) → report
+                        └── parser → resume_match.py → GitHub → ML models → Groq (optional) → report
 ```
 
 ---
@@ -125,13 +130,14 @@ Workspace endpoints need the token from `/demo/recruiter` in an `X-Workspace-Tok
 | GET, PUT, DELETE | `/jobs/{id}` | Workspace | Ranked applicants, edit and re-rank, delete |
 | POST | `/jobs/{id}/applicants` | Workspace | Add one resume |
 | PATCH, DELETE | `/jobs/{id}/applicants/{id}` | Workspace | Save a decision or notes, remove a person |
+| POST | `/jobs/{id}/applicants/{id}/questions` | Workspace | Interview questions for someone on the shortlist |
 | GET | `/jobs/{id}/applicants/{id}/resume` | Workspace | Resume text |
 | GET | `/jobs/{id}/export` | Workspace | Excel file |
 | DELETE | `/workspace` | Workspace | Delete everything in the workspace |
 | POST | `/login` | Public | Password sign-in |
 | GET | `/job-roles`, `/skills-master` | Public | Job roles and skills |
-| POST | `/analyze`, `/analyze-text` | Public | Analyze one resume (file or text) |
-| POST | `/parse-job-description` | Public | Extract skills from a job description |
+| POST | `/analyze`, `/analyze-text` | Public | Check one resume (file or text) against a `description` or a `target_role` |
+| GET | `/how-it-works` | Public | About the ML models |
 | GET | `/analysis/{id}`, `/export/pdf/{id}` | Report owner or recruiter | Full report, or as PDF |
 | POST | `/analyze-batch` | Recruiter | Analyze up to 50 resumes |
 | GET | `/candidates`, `/candidates/{id}` | Recruiter | Candidate list and detail |
@@ -139,6 +145,7 @@ Workspace endpoints need the token from `/demo/recruiter` in an `X-Workspace-Tok
 | GET | `/rankings/{role}`, `/dashboard` | Recruiter | Rankings and analytics |
 | POST | `/compare` | Recruiter | Side-by-side comparison |
 | GET | `/export/batch-csv/{id}`, `/export/candidates-csv` | Recruiter | CSV exports |
+| POST | `/parse-job-description` | Recruiter | Add a role from a job description |
 | POST | `/model-retrain` | Recruiter | Retrain the ML models |
 
 A report's owner sends the `access_token` they got from `/analyze` as an `X-Analysis-Token` header.
@@ -150,10 +157,11 @@ A report's owner sends the `access_token` they got from `/analyze` as an `X-Anal
 When `GROQ_API_KEY` is set, the app activates AI-powered features using `gpt-oss-120b`, falling back to `gpt-oss-20b`:
 
 1. **AI Resume Coach**: improvement tips, stronger versions of your own bullet points, and keywords the role looks for. It is told not to invent achievements
-2. **Interview Prep**: role-specific questions based on skill gaps and claims
-3. **Learning Path**: a prioritized weekly plan with resources and project ideas
+2. **Practice questions** for candidates
+3. **Learning plan**: what to learn first, with project ideas. Links go to a web search, because AI can make up addresses
+4. **Interview questions** for recruiters, written only from the resume lines that matched. Without Groq, the app puts questions together itself
 
-AI never adds skills to a resume or changes a score.
+AI never adds skills to a resume, changes a score or affects a ranking. Emails, links and phone numbers are removed before any text is sent to Groq.
 
 All LLM features are **optional** — the app works fully without them.
 
@@ -169,8 +177,8 @@ All LLM features are **optional** — the app works fully without them.
 
 ### Skill Gap Scoring
 1. **Match Score**: the share of required skills that are on the resume
-2. **Per-Skill Status**: Verified (also on GitHub) | On resume | Add to resume (GitHub only) | Missing
-3. The ML output is shown for information only. It does not change the match score or the recruiter ranking
+2. **For each skill**: used in a job or project, only mentioned, or not found. Skills also found on GitHub are marked as verified
+3. The ML models run on the candidate side as a study. They do not change the match score or the recruiter ranking
 
 ---
 
@@ -188,6 +196,7 @@ resume-skill-gap-analyzer/
 │   │   ├── auth.py                  # Password sign-in and report access
 │   │   ├── job_store.py             # Private workspaces, jobs and applicants
 │   │   ├── resume_match.py          # Skill matching with proof, and ranking
+│   │   ├── interview.py             # Interview questions for the shortlist
 │   │   ├── resume_parser.py         # PDF/DOCX/TXT + skill extraction + aliases
 │   │   ├── github_analyzer.py       # GitHub API deep analysis
 │   │   ├── feature_engineering.py   # ML feature vectors
@@ -206,9 +215,9 @@ resume-skill-gap-analyzer/
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                 # Picks the recruiter or candidate side
-│   │   ├── recruiter/              # Jobs, applicants, resume upload
-│   │   ├── CandidateApp.jsx        # Candidate side
-│   │   ├── Results.jsx             # Analysis results + AI sections
+│   │   ├── recruiter/              # Jobs, applicants, compare, resume upload
+│   │   ├── candidate/              # Check one resume
+│   │   ├── HowItWorks.jsx          # Explains the ranking, AI and ML
 │   │   ├── ErrorBoundary.jsx       # Error recovery component
 │   │   └── ...
 │   └── package.json
@@ -224,7 +233,4 @@ resume-skill-gap-analyzer/
 
 | Shortcut | Action |
 |----------|--------|
-| `Alt+1-3` | Switch tabs (candidate side) |
-| `Alt+N` | New analysis (candidate side) |
 | `Alt+D` | Toggle dark mode |
-| `Ctrl+Enter` | Submit form |

@@ -45,7 +45,7 @@ function RoleSelector() {
             <ul className="role-card-features">
               <li>Paste a job description and add resumes</li>
               <li>See the resume line behind every skill</li>
-              <li>Shortlist people and download to Excel</li>
+              <li>Compare people and get interview questions</li>
             </ul>
             <span className="role-card-cta">
               {starting ? "Opening..." : "Continue as Demo Recruiter"}
@@ -55,7 +55,7 @@ function RoleSelector() {
           <button className="role-card role-card-candidate" onClick={() => setUserRole("candidate")}>
             <h2 className="role-card-title">I'm applying</h2>
             <p className="role-card-desc">
-              Check your resume against a role before you send it.
+              Check your resume against the job before you send it.
             </p>
             <ul className="role-card-features">
               <li>See which skills are missing</li>
