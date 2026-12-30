@@ -6,7 +6,7 @@
  against target job roles using ML. Supports:
    - Single resume analysis
    - Batch multi-resume upload with candidate ranking
-   - Candidate database with SQLite persistence
+   - Candidate database (Postgres, or SQLite when running locally)
    - Side-by-side candidate comparison
    - Auto-extraction of GitHub URLs from resumes
    - Deep GitHub repo analysis (deps, READMEs, commit activity)
@@ -237,6 +237,7 @@ async def lifespan(app: FastAPI):
 
     if state.github_analyzer:
         await state.github_analyzer.close()
+    state.db.close()
     logger.info("Shutting down Automated Recruiting Platform.")
 
 
@@ -713,6 +714,7 @@ async def get_config():
         "recruiter_login_enabled": state.auth.login_enabled,
         "code_runner_enabled": UNSAFE_CODE_RUNNER_ENABLED,
         "ai_enabled": groq_available(),
+        "storage": state.db.storage,
     }
 
 
@@ -764,7 +766,7 @@ async def app_info():
             "Jobs with ranked applicants and the resume line behind each skill",
             "LLM-powered AI feedback and interview questions",
             "AI-generated learning paths for skill improvement",
-            "Candidate database with SQLite persistence",
+            "Data kept in Postgres, or SQLite when running locally",
             "Job description parsing for custom roles",
             "Private demo workspaces, deleted after 7 days",
         ],
@@ -791,7 +793,7 @@ async def app_info():
             "frontend": "React + Vite",
             "ml": "scikit-learn (Logistic Regression, Decision Tree)",
             "llm": "Groq API",
-            "database": "SQLite",
+            "database": "PostgreSQL or SQLite",
         },
     }
 

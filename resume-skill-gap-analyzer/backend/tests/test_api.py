@@ -35,8 +35,8 @@ def github(monkeypatch):
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch, github):
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+def client(tmp_path, monkeypatch, github, new_database):
+    new_database(monkeypatch, tmp_path)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setattr(main, "RECRUITER_PASSWORD", PASSWORD)
     monkeypatch.setattr(main.limiter, "enabled", False)

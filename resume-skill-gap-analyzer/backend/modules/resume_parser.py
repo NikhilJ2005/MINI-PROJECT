@@ -545,7 +545,8 @@ class ResumeParser:
         reader = next((r for ext, r in readers.items() if filename.lower().endswith(ext)), None)
         if reader is None:
             raise ValueError(f"'{filename}' is not a PDF, Word (.docx) or text file.")
-        text = reader(file_bytes)
+        # Null and broken characters can't be stored or shown.
+        text = reader(file_bytes).replace("\x00", "").encode("utf-8", "ignore").decode()
         if not text.strip():
             logger.warning("[ResumeParser] No text extracted from file.")
             raise ValueError(f"Could not extract text from '{filename}'. The file may be empty, corrupted, or image-based.")

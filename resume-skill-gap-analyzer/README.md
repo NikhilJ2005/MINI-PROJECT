@@ -43,7 +43,7 @@ React (Vite) ──► FastAPI
                   ├── jobs_api.py       jobs, applicants, decisions, Excel export
                   │     ├── resume_parser.py   file → text, name, contact details
                   │     ├── resume_match.py    text → skills, proof and rank
-                  │     └── job_store.py       private workspaces (SQLite)
+                  │     └── job_store.py       private workspaces (Postgres or SQLite)
                   └── main.py           candidate analysis
                         └── parser → GitHub → ML models → gap analysis → Groq (optional) → report
 ```
@@ -56,8 +56,8 @@ React (Vite) ──► FastAPI
 
 1. Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub Repo** and pick this repo. The root `Dockerfile` builds the frontend and backend into one service.
 2. Under **Variables**, add `GROQ_API_KEY` and `GITHUB_TOKEN`. Both are optional.
-3. Attach a **volume** mounted at `/data`, and add the variable `RAILWAY_RUN_UID=0` so the app can write to it. Without a volume, every redeploy deletes everyone's jobs and resumes early.
-   Do not mount it at `/app/data`: that hides the app's own data files and it will not start.
+3. Add a database so jobs and resumes survive a deploy: **+ Create → Database → PostgreSQL**. Then, in the **app's** Variables, add `DATABASE_URL` with the value `${{Postgres.DATABASE_URL}}` (use your database service's name if it isn't `Postgres`). The app creates its own tables.
+4. Check it: open `/config` on your site. It should say `"storage": "postgres"`. If it says `"temporary file"`, step 3 is missing and every deploy deletes the data.
 
 > Railway gives $5 free trial credit (no card needed). The $5/mo Hobby plan provides 8GB RAM and no cold starts.
 
@@ -103,7 +103,8 @@ npm run dev
 | `GROQ_API_KEY` | No | Groq Cloud API key for LLM features |
 | `GROQ_MODELS` | No | Groq models to use, best first |
 | `GITHUB_CODE_REVIEW_FILES` | No | GitHub files per analysis for AI code review (default `0`, off) |
-| `DATA_DIR` | No | Database folder. Not needed with a Railway volume |
+| `DATABASE_URL` | On Railway | Postgres address. Without it, data goes into a SQLite file |
+| `DATA_DIR` | No | Folder for the SQLite file |
 | `CORS_ORIGINS` | No | Extra allowed origins, if the frontend is on another domain |
 | `ENABLE_UNSAFE_CODE_RUNNER` | No | Runs submitted code on the server. **Local use only** |
 
@@ -192,7 +193,8 @@ resume-skill-gap-analyzer/
 │   │   ├── skill_gap_analyzer.py   # Gap computation
 │   │   ├── report_generator.py     # Report compilation
 │   │   ├── groq_llm.py            # Groq LLM integration
-│   │   └── database.py            # SQLite persistence
+│   │   ├── database.py            # Candidates and analyses
+│   │   └── sql.py                 # Postgres or SQLite connection
 │   └── data/
 │       ├── skills_master.json      # 300+ skills across 6 categories
 │       ├── sample_job.json         # The demo job and its made-up applicants

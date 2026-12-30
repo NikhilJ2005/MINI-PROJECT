@@ -15,6 +15,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from modules import resume_parser as rp  # noqa: E402
+from modules import sql  # noqa: E402
 from modules.database import Database, resolve_db_path  # noqa: E402
 from modules.github_analyzer import GitHubAnalyzer  # noqa: E402
 
@@ -94,6 +95,23 @@ def test_storage_location(monkeypatch, tmp_path):
     # An unwritable volume must not stop the site from starting.
     monkeypatch.setattr(os, "access", lambda *a: False)
     assert resolve_db_path() == local
+
+
+def test_bad_postgres_settings_stop_the_app_instead_of_losing_data(monkeypatch):
+    monkeypatch.setattr(sql, "STARTUP_WAIT_SECONDS", 0)
+    monkeypatch.setenv("DATABASE_URL", "mysql://user:secret@localhost/x")
+    with pytest.raises(RuntimeError, match="must start with postgresql"):
+        Database()
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@127.0.0.1:1/x")
+    with pytest.raises(RuntimeError, match="Could not connect") as error:
+        Database()
+    assert "secret" not in str(error.value)
+
+
+def test_storage_is_reported(monkeypatch, tmp_path):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    assert Database().storage == "file"
 
 
 def test_opens_a_database_from_before_logins_and_custom_roles(tmp_path):

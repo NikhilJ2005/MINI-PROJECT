@@ -36,9 +36,9 @@ SKILLS = [{"name": "Python", "must_have": True}, {"name": "Docker", "must_have":
 
 
 @pytest.fixture(scope="module")
-def app(tmp_path_factory):
+def app(tmp_path_factory, new_database):
     patch = pytest.MonkeyPatch()
-    patch.setenv("DATA_DIR", str(tmp_path_factory.mktemp("data")))
+    new_database(patch, tmp_path_factory.mktemp("data"))
     patch.delenv("GROQ_API_KEY", raising=False)
     patch.setattr(main, "RECRUITER_PASSWORD", "")
     patch.setattr(main.limiter, "enabled", False)
@@ -127,7 +127,7 @@ def test_workspaces_end_after_a_week_and_their_data_is_deleted(visitor, monkeypa
     assert visitor.call("GET", "/jobs").status_code == 401
     main.delete_old_data()
     with store._connect() as conn:
-        assert [conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+        assert [conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"]
                 for t in ("workspaces", "jobs", "applicants")] == [0, 0, 0]
 
 
@@ -224,6 +224,33 @@ def test_a_resume_is_read_and_matched_with_proof(visitor):
 def test_a_job_title_is_not_an_education(app):
     text = "Asha Verma\nEXPERIENCE\nSoftware Engineering Intern, Acme\nEDUCATION\nB.Tech in IT, Example College"
     assert main.state.resume_parser.extract_personal_info(text)["education"] == "B.Tech in IT, Example College"
+
+
+def test_many_uploads_at_once_respect_the_limit_and_do_not_duplicate(visitor, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    monkeypatch.setattr(job_store, "MAX_APPLICANTS", 3)
+    store, together = main.state.jobs, Barrier(8)
+
+    def add(job, i):
+        info = {"name": f"Person {i % 4}", "email": f"p{i % 4}@example.com"}
+        together.wait()
+        try:
+            store.save_applicant(job, info, "a.txt", f"resume {i}", {})
+        except job_store.LimitReached:
+            pass
+
+    with ThreadPoolExecutor(8) as pool:
+        for job in [visitor.new_job() for _ in range(8)]:
+            list(pool.map(add, [job] * 8, range(8)))
+            names = [a["name"] for a in store.list_applicants(job)]
+            assert len(names) == len(set(names)) == 3
+
+
+def test_hidden_null_characters_are_dropped(visitor):
+    job = visitor.new_job()
+    assert visitor.upload(job, RESUME.replace("Asha", "Asha\x00")).status_code == 200
+    assert visitor.applicants(job)[0]["name"] == "Asha Verma"
 
 
 def test_decisions_survive_a_newer_resume(visitor):
