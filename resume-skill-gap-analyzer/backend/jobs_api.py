@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from modules.groq_llm import generate_jd_skills_extraction
 from modules.interview import write_questions
 from modules.job_store import WORKSPACE_DAYS, JobStore, LimitReached
-from modules.resume_match import canonical_skill, match_resume, rank, suggest_job
+from modules.resume_match import canonical_skill, confirm, match_resume, rank, suggest_job
 from modules.resume_parser import find_skills
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -46,6 +46,11 @@ class SuggestBody(BaseModel):
 class ApplicantChanges(BaseModel):
     status: Optional[Literal["new", "shortlist", "maybe", "reject"]] = None
     notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class Confirmation(BaseModel):
+    skill: str = Field(max_length=60)
+    confirmed: bool
 
 
 def _clean_job(body: JobBody) -> Dict:
@@ -90,6 +95,15 @@ def read_job_description(description: str) -> Dict:
     return suggestion
 
 
+def _result_label(s: Dict) -> str:
+    if s.get("confirmed"):
+        return "Confirmed by you, worded differently"
+    if s["found"]:
+        label = "Used in a job or project" if s["from_work"] else "Mentioned"
+        return label + (f" (through {s['via']})" if s["via"] else "")
+    return "Possible match, worded differently" if s.get("possible") else "Not found"
+
+
 def _build_excel(job: Dict, applicants: List[Dict]) -> bytes:
     book = Workbook()
     people, proof = book.active, book.create_sheet("Proof")
@@ -121,10 +135,7 @@ def _build_excel(job: Dict, applicants: List[Dict]) -> bytes:
         a["email"], a["phone"], a["education"], a["notes"], a["filename"],
     ] for a in applicants], [6, 24, 12, 12, 28, 12, 28, 18, 36, 36, 24])
     fill(proof, ["Name", "Skill", "Type", "Result", "Line from the resume"], [[
-        a["name"], s["skill"], label,
-        ("Used in a job or project" if s["from_work"] else "Mentioned") + (f" (through {s['via']})" if s["via"] else "")
-        if s["found"] else "Not found",
-        s["line"],
+        a["name"], s["skill"], label, _result_label(s), s["line"] or (s.get("possible") or {}).get("line", ""),
     ] for a in applicants for label, key in (("Must-have", "must_have"), ("Nice-to-have", "nice_to_have"))
         for s in a["match"][key]], [24, 20, 14, 26, 90])
 
@@ -181,7 +192,7 @@ def create_jobs_router(state, limiter) -> APIRouter:
 
     # ------------------------------------------------------------- sign-in
     @router.post("/demo/recruiter")
-    @limiter.limit("30/hour")
+    @limiter.limit("120/hour")  # a whole class can share one address
     def start_recruiter_demo(request: Request):
         """Open a private workspace with a sample job in it. Asks for no personal details."""
         try:
@@ -251,15 +262,15 @@ def create_jobs_router(state, limiter) -> APIRouter:
         if len(data) > MAX_FILE_BYTES:
             raise HTTPException(413, "This file is larger than 10 MB.")
         try:
-            text = state.resume_parser.read_text(data, filename)[:MAX_RESUME_CHARS]
-        except ValueError:
-            raise HTTPException(
-                422, "We could not find any text. It may be a scan or photo, damaged, or not a PDF, Word or text file.")
+            text, scanned = state.resume_parser.read_file(data, filename)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        text = text[:MAX_RESUME_CHARS]
         info = read_resume(text)
         info["name"] = info["name"] or os.path.splitext(filename)[0]
         try:
             applicant_id, updated = store().save_applicant(
-                job["id"], info, filename, text, match_resume(text, job["skills"]))
+                job["id"], info, filename, text, match_resume(text, job["skills"]), scanned)
         except LimitReached as e:
             raise HTTPException(409, str(e))
         logger.info(f"[Jobs] Resume added to job {job['id']} (updated={updated})")
@@ -273,6 +284,14 @@ def create_jobs_router(state, limiter) -> APIRouter:
         if not store().update_applicant(job["id"], applicant_id, changes):
             raise HTTPException(404, "That applicant was not found.")
         return changes
+
+    @router.post("/jobs/{job_id}/applicants/{applicant_id}/confirm")
+    def confirm_skill(applicant_id: int, body: Confirmation, job: Dict = Depends(own_job)):
+        """Count a suggested match, or stop counting it. Returns everyone in their new order."""
+        if not store().change_match(
+                job["id"], applicant_id, lambda match: confirm(match, body.skill, body.confirmed)):
+            raise HTTPException(404, "There is no suggestion for that skill.")
+        return {"job": job, "applicants": ranked(job)}
 
     @router.post("/jobs/{job_id}/applicants/{applicant_id}/questions")
     @limiter.limit("20/minute")

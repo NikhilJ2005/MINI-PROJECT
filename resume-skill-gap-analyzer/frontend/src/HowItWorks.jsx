@@ -2,10 +2,10 @@ import { useEffect, useState } from "react";
 import { apiJson } from "./api";
 
 function HowItWorks() {
-  const [ml, setMl] = useState(null);
+  const [model, setModel] = useState(null);
 
   useEffect(() => {
-    apiJson("/how-it-works").then(setMl).catch(() => {}); // the rest of the page still helps
+    apiJson("/how-it-works").then((r) => setModel(r.meaning_search)).catch(() => {}); // the rest of the page still helps
   }, []);
 
   return (
@@ -18,6 +18,22 @@ function HowItWorks() {
         as &ldquo;k8s&rdquo; for Kubernetes. It uses the headings to tell real jobs and projects apart
         from a list of skills. Some skills prove others: Django proves Python.
       </p>
+
+      <h2>Skills described in other words</h2>
+      <p>
+        &ldquo;Automated our builds and releases&rdquo; never says CI/CD. A small language model
+        (all-MiniLM-L6-v2) compares the meaning of each line with short descriptions
+        of {model ? model.skills : "a few dozen"} skills, and suggests lines that may fit. A suggestion
+        never counts until a recruiter confirms it.
+      </p>
+      {model && (
+        <p>
+          We tested it on {model.test_lines} resume lines it had never seen, written to avoid the usual
+          words. It found {model.test.found} of {model.test.to_find} skills that plain matching misses,
+          and {Math.round(model.test.precision * 100)}% of its suggestions were right. We wrote those
+          lines ourselves, so real resumes may give different results.
+        </p>
+      )}
 
       <h2>Ranking people</h2>
       <ol>
@@ -32,7 +48,7 @@ function HowItWorks() {
 
       <h2>What it can&rsquo;t do</h2>
       <p>
-        It can&rsquo;t read scanned pages, it can miss a skill described in an unusual way, and it
+        It can miss a skill described in an unusual way, it can misread a blurry scan, and it
         can&rsquo;t tell whether something is true. It never rejects anyone. A person decides.
       </p>
 
@@ -44,34 +60,10 @@ function HowItWorks() {
 
       <h2>AI</h2>
       <p>
-        AI writes tips, practice questions and interview questions. It never changes a ranking or
+        A larger AI service writes tips, practice questions and interview questions. It never changes a ranking or
         adds a skill. Emails, links and phone numbers are removed before any text is sent to it.
       </p>
 
-      {ml && (
-        <>
-          <h2>Machine learning</h2>
-          <p>
-            Two models run on the candidate side: Logistic Regression ({ml.lr_accuracy}% agreement with
-            its training rules) and a Decision Tree ({ml.dt_accuracy}%). They are part of this project
-            as a study, and they don&rsquo;t change any result you see.
-          </p>
-          <p>
-            They were trained on simulated candidate profiles with labels from hand-written rules. The
-            percentages show how well they learned those rules, not how well they predict good hires.
-          </p>
-          <p className="muted">What the Decision Tree looks at most:</p>
-          <ul className="feature-bars">
-            {ml.top_features.map(([name, value]) => (
-              <li key={name}>
-                <span>{name.replace(/_/g, " ")}</span>
-                <progress value={value} max={ml.top_features[0][1]} />
-                <span>{Math.round(value * 100)}%</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
       <p><button className="btn" onClick={() => window.history.back()}>Back</button></p>
     </article>
   );

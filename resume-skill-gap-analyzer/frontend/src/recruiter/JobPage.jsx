@@ -80,7 +80,8 @@ function JobPage({ jobId }) {
       <ResumeDrop jobId={job.id} onAdded={load} />
 
       {applicants.length > 0 && (
-        <section className="panel">
+        <section className="panel" aria-label="Applicants">
+          <h2 className="visually-hidden">Applicants</h2>
           <div className="list-header">
             <div className="filters" role="group" aria-label="Show">
               {FILTERS.map(([value, label]) => (
@@ -104,7 +105,7 @@ function JobPage({ jobId }) {
             {shown.map((person) => (
               <Applicant
                 key={person.id} jobId={job.id} person={person} onChange={change}
-                onRemove={load} comparing={picked.includes(person.id)}
+                onRemove={load} onRanked={setData} comparing={picked.includes(person.id)}
                 onCompare={picked.includes(person.id) || picked.length < MAX_COMPARE ? togglePicked : null}
               />
             ))}

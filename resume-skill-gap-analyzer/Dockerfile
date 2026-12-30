@@ -1,5 +1,5 @@
 # Stage 1: Build React frontend
-FROM node:20-alpine AS frontend-build
+FROM node:22-alpine AS frontend-build
 WORKDIR /app
 COPY frontend/package*.json ./
 RUN npm ci
@@ -10,17 +10,22 @@ RUN npm run build
 
 # Stage 2: Python backend + serve frontend static files
 FROM python:3.11-slim AS backend
+ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-# curl is needed for the healthcheck
-RUN apt-get update && apt-get install -y --no-install-recommends curl && \
+# curl: healthcheck. tesseract-ocr-eng: reading scanned resumes
+RUN apt-get update && apt-get install -y --no-install-recommends curl tesseract-ocr-eng && \
     rm -rf /var/lib/apt/lists/*
 
 # Install Python deps
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 RUN python -m spacy download en_core_web_sm
+
+# The model that spots skills described in other words
+COPY backend/fetch_model.py .
+RUN python fetch_model.py
 
 # Copy backend code
 COPY backend/ .

@@ -42,7 +42,7 @@ function JobForm({ job, onSaved, onCancel }) {
 
   return (
     <form className="panel job-form" onSubmit={save}>
-      <h2>{job ? "Edit job" : "New job"}</h2>
+      <h1>{job ? "Edit job" : "New job"}</h1>
       <label className="form-label" htmlFor="job-description">Job description</label>
       <textarea
         id="job-description" className="text-input" rows={checking ? 5 : 10} maxLength={20000}

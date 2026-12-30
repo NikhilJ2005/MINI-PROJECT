@@ -14,11 +14,12 @@ SkillSync ranks resumes against a job and shows the resume line behind every ski
 2. Open **Backend Developer (sample)**. It has 8 made-up applicants, already ranked.
 3. Open **Karan** (rank 2) and show the resume lines that prove each skill.
 4. Compare **Rohit** (rank 3). Rohit lists every must-have too, but only in a skills list. Karan used them at work, so Karan ranks higher. *This is the best moment of the demo.*
-5. Tick **Compare** on Karan and Rohit and click **Compare 2 people** to show the difference side by side.
-6. Click **Shortlist** on Karan, open the details and click **Get interview questions**. They come from Karan's own resume.
-7. Click **Download shortlist** and open the Excel file. It has the ranking, the proof and the questions.
-8. Go back, click **New job**, paste a real job description and click **Find skills**. Then drop in a ZIP of resumes.
-9. If there is time, click **Switch**, choose the candidate side and click **Try it with a sample**.
+5. Open **Arjun** (rank 6). The page says **Please check: REST API**, because Arjun describes one without using the words. Click **Yes, count it** and Arjun goes from 3 of 5 to 4 of 5.
+6. Tick **Compare** on Karan and Rohit and click **Compare 2 people** to show the difference side by side.
+7. Click **Shortlist** on Karan, open the details and click **Get interview questions**. They come from Karan's own resume.
+8. Click **Download shortlist** and open the Excel file. It has the ranking, the proof and the questions.
+9. Go back, click **New job**, paste a real job description and click **Find skills**. Then drop in a ZIP of resumes.
+10. If there is time, click **Switch**, choose the candidate side and click **Try it with a sample**.
 
 Everything except the candidate's AI tips and practice questions works without Groq, so a bad connection can't break the demo. If Groq is down, the interview questions are put together from the resume instead, and the page says so.
 
@@ -46,8 +47,8 @@ People with equal results share a rank.
 | Backend | Python, FastAPI | Good libraries for reading PDFs and for ML |
 | Frontend | React 19, Vite | Two sides, recruiter and candidate, loaded separately |
 | Database | PostgreSQL (SQLite on a laptop) | Data survives every deploy, and many people can write at once |
-| Reading files | PyMuPDF, python-docx, spaCy | PDF text, Word text, finding names |
-| ML | scikit-learn: Logistic Regression and Decision Tree | Used on the candidate side only |
+| Reading files | PyMuPDF, python-docx, Tesseract, spaCy | PDF text, Word text, scans and photos, finding names |
+| Finding reworded skills | all-MiniLM-L6-v2 with ONNX Runtime | Small enough to run inside the app, with no outside service |
 | AI | Groq (gpt-oss), optional | Resume tips, interview questions, learning path |
 | Hosting | Docker on Railway | Frontend and backend as one service |
 
@@ -55,11 +56,10 @@ People with equal results share a rank.
 
 A candidate adds a resume and pastes a job description (or picks a role). The page shows how many must-haves the resume covers, what to fix first, and the proof for each skill. **It is the same check the recruiter sees.**
 
-Pipeline: read resume → match skills → check GitHub → ML models → AI tips → report.
+Pipeline: read resume → match skills → suggest reworded skills → check GitHub → AI tips → report.
 
 - **Match score** = the share of required skills on the resume
 - **GitHub** can mark a skill as verified. It never lowers a score, because most work code is private
-- **ML models** (35% Logistic Regression, 65% Decision Tree, 13 features) run as a study. They don't change any result. The **How it works** page explains them
 - **AI** writes tips, practice questions and a learning plan. The three requests run at the same time to save waiting
 
 ## 6. Privacy and safety
@@ -68,6 +68,7 @@ Pipeline: read resume → match skills → check GitHub → ML models → AI tip
 - Emails, links and phone numbers are removed before any text goes to the AI. For interview questions, it only sees the matching resume lines
 - Each visitor gets a private workspace, opened by a random token only their browser holds. The database stores only a hash of it
 - Uploads are deleted after 7 days, or at once with **Delete everything now**
+- Scans are read in a separate process that can't see any passwords or keys, and is stopped if it takes too long
 - Limits on file size, number of jobs and number of requests
 - Names and notes are written to Excel as text, so they can't run as formulas
 
@@ -77,25 +78,31 @@ Pipeline: read resume → match skills → check GitHub → ML models → AI tip
 A recruiter has to be able to explain a decision. Here, every result points to a line in the resume, and the same resume always gets the same result.
 
 **Isn't this just keyword search?**
-It is text matching, but it also checks *where* a skill appears. Someone who used Docker in a job ranks above someone who only listed it.
+It starts with text matching, but it also checks *where* a skill appears, and a language model suggests skills written in other words. Someone who used Docker in a job ranks above someone who only listed it.
 
-**What was the ML trained on?**
-Simulated candidate profiles, not real resumes. Real labelled hiring data is private and hard to get. A script can add public resume data, but the saved models don't use any.
+**What does the machine learning do?**
+It finds skills that a resume describes in other words. An embedding model turns text into numbers, so that sentences with a similar meaning end up close together. The app compares each resume line with short descriptions of 36 skills and suggests the close ones.
 
-**Where is AI used, and what if it is wrong?**
-Only for writing: tips, practice questions, interview questions, and suggesting skills from a job description, which the recruiter then checks. It never ranks anyone or adds a skill to a resume.
+**Did you train it?**
+No. It is a pre-trained model, all-MiniLM-L6-v2. The work was choosing where it helps, writing the skill descriptions, picking the settings on one set of examples and measuring it on another.
 
-**What does the 98% model accuracy mean?**
-The training labels came from hand-written rules, so it shows how well the models learned those rules. It does *not* mean 98% accuracy at predicting good hires. Say this before anyone asks.
+**How good is it?**
+On 70 lines it had never seen, it found 22 of 49 reworded skills that plain matching misses, and 81% of its suggestions were right. A word-overlap method found about as many, but only 11% of its suggestions were right. Say the weak point yourself: the lines were written for this project, so the next step is testing on real resumes.
+
+**Why only suggest?**
+Because one suggestion in five is wrong. That is fine for "please check this line", and not fine for deciding who gets an interview.
+
+**What did you have before?**
+A Logistic Regression and a Decision Tree with about 98% accuracy. The labels came from hand-written rules, so they had only learned to copy those rules. They were replaced because the number looked good but the models did nothing useful. *This is a strong answer: it shows you can judge a model, not only build one.*
 
 **What can it get wrong?**
-It can miss a skill written in an unusual way, it can't read scanned images, and it can't tell whether a claim is true. That is why it shows proof and never rejects anyone by itself.
+It can still miss a skill, about one suggestion in five is wrong, it can misread a blurry scan (those are marked), and it can't tell whether a claim is true. That is why it shows proof and never rejects anyone by itself.
 
 **Does it reject people automatically?**
 No. It only orders them. A person makes every decision.
 
 **What would a real company need next?**
-Real accounts, reading scanned resumes, and a fairness check on real hiring data.
+Real accounts, more languages than English, and a fairness check on real hiring data.
 
 ## 8. Main API endpoints
 

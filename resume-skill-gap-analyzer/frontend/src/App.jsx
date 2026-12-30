@@ -13,6 +13,10 @@ const HowItWorks = lazy(() => import("./HowItWorks"));
 
 function App() {
   const { userRole } = useUserRole();
+  useEffect(() => {
+    document.title = userRole === "recruiter" ? "Your jobs | SkillSync"
+      : userRole === "candidate" ? "Check your resume | SkillSync" : "SkillSync: see who fits the job, and why";
+  }, [userRole]);
   // The address bar holds the page, so the back button and refresh work.
   const [page, setPage] = useState(window.location.hash);
 

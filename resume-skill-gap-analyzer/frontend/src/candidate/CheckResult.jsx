@@ -3,29 +3,7 @@ import { analysisHeaders, downloadFile } from "../api";
 import SkillProof, { Dots } from "../SkillProof";
 import { showToast } from "../Toast";
 
-const names = (skills) => skills.map((s) => s.skill ?? s).join(", ");
-
-/** The most useful changes, worst first. Worked out from the check, so it needs no AI. */
-function thingsToFix(report) {
-  const { must_have: must } = report.match;
-  const onGithub = new Set(report.github_skills || []);
-  const missing = must.filter((s) => !s.found);
-  const fixes = [];
-  const hidden = missing.filter((s) => onGithub.has(s.skill));
-  if (hidden.length) fixes.push([`Add ${names(hidden)}`, "You have used it on GitHub, but your resume doesn't say so."]);
-  const absent = missing.filter((s) => !onGithub.has(s.skill));
-  if (absent.length) {
-    fixes.push([`Missing: ${names(absent)}`, "If you have used it, add a line saying where. If not, start with the Learn tab."]);
-  }
-  const listed = must.filter((s) => s.found && !s.from_work);
-  if (listed.length) {
-    fixes.push([`Show where you used ${names(listed)}`, "It is only in a list right now. A line under a job or project counts for more."]);
-  }
-  if (!report.candidate_info?.email) {
-    fixes.push(["Add your email address", "We couldn't find one, so a recruiter may not be able to reach you."]);
-  }
-  return fixes;
-}
+const names = (skills) => skills.map((s) => s.skill).join(", ");
 
 const search = (text) => `https://www.google.com/search?q=${encodeURIComponent(text)}`;
 
@@ -36,7 +14,7 @@ function Learn({ report }) {
     <ul className="cards">
       {plan.map((item, i) => (
         <li key={i}>
-          <h4>{item.skill}</h4>
+          <h3>{item.skill}</h3>
           {item.suggested_path && <p>{item.suggested_path}</p>}
           {item.project_idea && <p><strong>Try building:</strong> {item.project_idea}</p>}
           {item.resources?.length > 0 && (
@@ -67,11 +45,11 @@ function Tips({ feedback }) {
   return (
     <>
       {feedback.overall_advice && <p>{feedback.overall_advice}</p>}
-      <h4>What to improve</h4>
+      <h3>What to improve</h3>
       <ul className="bullets">{(feedback.resume_tips || []).map((tip, i) => <li key={i}>{tip}</li>)}</ul>
       {feedback.bullet_suggestions?.length > 0 && (
         <>
-          <h4>Stronger versions of your lines</h4>
+          <h3>Stronger versions of your lines</h3>
           <p className="muted">
             Fill in blanks such as [X] with real numbers. Leave out anything that isn&rsquo;t true for you.
           </p>
@@ -80,7 +58,7 @@ function Tips({ feedback }) {
       )}
       {feedback.keyword_suggestions?.length > 0 && (
         <>
-          <h4>Words this role looks for</h4>
+          <h3>Words this role looks for</h3>
           <p className="muted">Add them only if you have used them.</p>
           <ul className="chips">{feedback.keyword_suggestions.map((word, i) => <li key={i} className="chip">{word}</li>)}</ul>
         </>
@@ -93,7 +71,7 @@ function CheckResult({ report, onBack }) {
   const { match } = report;
   const verified = [...match.must_have, ...match.nice_to_have].filter(
     (s) => s.found && (report.github_skills || []).includes(s.skill));
-  const fixes = thingsToFix(report);
+  const fixes = report.fixes;
   const noAi = <p className="muted">The AI couldn&rsquo;t write this part just now. Everything else is complete.</p>;
   const tabs = [
     ["skills", "Your skills", (
@@ -132,12 +110,20 @@ function CheckResult({ report, onBack }) {
         {match.nice_total > 0 && <p>It also shows {match.nice_met} of {match.nice_total} nice-to-haves.</p>}
         {report.warnings?.map((text) => <p key={text} className="muted">{text}</p>)}
 
-        <h2>{fixes.length ? "Fix these first" : "Nothing urgent to fix"}</h2>
-        {fixes.length ? (
-          <ol className="fixes">
-            {fixes.map(([what, why]) => <li key={what}><strong>{what}</strong><br />{why}</li>)}
-          </ol>
-        ) : <p>Every must-have is backed by a job or project. Have a look at the tips to make it stronger.</p>}
+        {fixes?.length > 0 && (
+          <>
+            <h2>Fix these first</h2>
+            <ol className="fixes">
+              {fixes.map((f) => <li key={f.title}><strong>{f.title}</strong><br />{f.detail}</li>)}
+            </ol>
+          </>
+        )}
+        {fixes?.length === 0 && (
+          <p>
+            <strong>Nothing urgent to fix.</strong> Every must-have is backed by a job or project. Have a look at
+            the tips to make it stronger.
+          </p>
+        )}
         <div className="actions">
           <button
             className="btn"

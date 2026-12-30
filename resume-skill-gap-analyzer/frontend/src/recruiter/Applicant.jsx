@@ -43,7 +43,7 @@ function Questions({ url, person, onChange }) {
   }
   return (
     <div className="questions">
-      <h4>Interview questions</h4>
+      <h3>Interview questions</h3>
       <p className="muted">
         {questions.source === "ai"
           ? "Written by AI from this resume and job. Read them before you use them."
@@ -63,11 +63,13 @@ function Questions({ url, person, onChange }) {
 }
 
 /** One person: rank, must-haves met, the decision, and the proof when opened. */
-function Applicant({ jobId, person, onChange, onRemove, comparing, onCompare }) {
+function Applicant({ jobId, person, onChange, onRanked, onRemove, comparing, onCompare }) {
   const [open, setOpen] = useState(false);
   const [notes, setNotes] = useState(person.notes);
   const [resume, setResume] = useState("");
   const { match } = person;
+  const possible = match.must_have.filter((s) => !s.found && s.possible).map((s) => s.skill);
+  const missing = match.missing.filter((skill) => !possible.includes(skill));
   const url = `/jobs/${jobId}/applicants/${person.id}`;
 
   const save = async (changes) => {
@@ -84,6 +86,15 @@ function Applicant({ jobId, person, onChange, onRemove, comparing, onCompare }) 
 
   const saveNotes = async () => {
     if (notes !== person.notes && await save({ notes })) showToast("Notes saved");
+  };
+
+  const confirmSkill = async (skill, confirmed) => {
+    try {
+      onRanked(await apiJson(`${url}/confirm`, { json: { skill, confirmed } }));
+      showToast(confirmed ? `${skill} now counts for ${person.name}` : `${skill} no longer counts`);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   };
 
   const toggleResume = async () => {
@@ -116,7 +127,8 @@ function Applicant({ jobId, person, onChange, onRemove, comparing, onCompare }) 
             <Dots skills={match.must_have} />
           </span>
           <span className="muted">
-            {match.missing.length > 0 && <span className="missing">Missing: {match.missing.join(", ")}. </span>}
+            {missing.length > 0 && <span className="missing">Missing: {missing.join(", ")}. </span>}
+            {possible.length > 0 && <span className="to-check">Please check: {possible.join(", ")}. </span>}
             {match.must_from_work} shown in a job or project
             {match.nice_total > 0 && ` · ${match.nice_met} of ${match.nice_total} nice-to-haves`}
           </span>
@@ -150,9 +162,12 @@ function Applicant({ jobId, person, onChange, onRemove, comparing, onCompare }) 
             {/^https:\/\//.test(person.github_url) && <a href={person.github_url} target="_blank" rel="noreferrer">GitHub</a>}
             {person.education && <span className="muted">{person.education}</span>}
           </p>
+          {person.scanned && (
+            <p className="note">This resume was read from a scan or photo, so some words may be wrong.</p>
+          )}
           <div className="proof-columns">
-            <SkillProof title="Must-have" skills={match.must_have} />
-            <SkillProof title="Nice-to-have" skills={match.nice_to_have} />
+            <SkillProof title="Must-have" skills={match.must_have} onConfirm={confirmSkill} />
+            <SkillProof title="Nice-to-have" skills={match.nice_to_have} onConfirm={confirmSkill} />
           </div>
           <Questions url={url} person={person} onChange={onChange} />
           <label className="form-label" htmlFor={`notes-${person.id}`}>Notes</label>

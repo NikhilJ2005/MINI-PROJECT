@@ -39,3 +39,10 @@ export function rememberCheck(report, filename) {
   };
   localStorage.setItem(CHECKS_KEY, JSON.stringify([entry, ...getMyChecks()].slice(0, 20)));
 }
+
+/** Remove one check from the list. Returns the ones that are left. */
+export function forgetCheck(id) {
+  const left = getMyChecks().filter((c) => c.analysis_id !== id);
+  localStorage.setItem(CHECKS_KEY, JSON.stringify(left));
+  return left;
+}

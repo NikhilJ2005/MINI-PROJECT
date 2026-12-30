@@ -2,7 +2,7 @@ import { unzipSync } from "fflate";
 
 export const MAX_FILES = 50;
 const MAX_BYTES = 10 * 1024 * 1024;
-const RESUME = /\.(pdf|docx|txt)$/i;
+const RESUME = /\.(pdf|docx|txt|png|jpe?g)$/i;
 
 /**
  * Turn picked files into resumes to upload, opening ZIP files on the way.
@@ -12,7 +12,7 @@ export async function readFiles(picked) {
   const resumes = [];
   const skipped = [];
   const add = (name, size, getFile) => {
-    if (!RESUME.test(name)) skipped.push({ name, reason: "Not a PDF, Word (.docx) or text file" });
+    if (!RESUME.test(name)) skipped.push({ name, reason: "Not a PDF, Word (.docx), text or image file" });
     else if (size > MAX_BYTES) skipped.push({ name, reason: "Larger than 10 MB" });
     else if (resumes.length >= MAX_FILES) skipped.push({ name, reason: `Only ${MAX_FILES} resumes at a time` });
     else resumes.push(getFile());

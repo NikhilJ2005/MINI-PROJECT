@@ -32,11 +32,18 @@ def questions_from_proof(match: Dict) -> List[Dict]:
         "question": f"You mention {skill}. Tell me about something you built or fixed with it.",
         "listen_for": "A real example with details. A vague answer can mean they have only read about it.",
     } for skill in listed[:3]]
+    unclear = [s for s in match["must_have"] if s.get("possible") and not s["found"]]
+    questions += [{
+        "skill": s["skill"],
+        "question": f"Your resume says: \u201c{s['possible']['line']}\u201d Would you call that {s['skill']}? Tell me more.",
+        "listen_for": f"Whether what they did really was {s['skill']}, and how much of it was their own work.",
+    } for s in unclear[:2]]
+    asked = {s["skill"] for s in unclear}
     questions += [{
         "skill": skill,
         "question": f"This job uses {skill}, which is not on your resume. Have you used it, or something close to it?",
         "listen_for": "Related experience, and how they go about learning a new tool.",
-    } for skill in match["missing"][:2]]
+    } for skill in [m for m in match["missing"] if m not in asked][:2]]
     return questions
 
 
@@ -54,8 +61,11 @@ def _clean(items) -> List[Dict]:
 
 def write_questions(job_title: str, match: Dict) -> Dict:
     """Returns {"source": "ai" or "resume", "items": [{skill, question, listen_for}]}."""
-    safe = {key: [{**s, "line": hide_contact_details(s["line"])} for s in match[key]]
-            for key in ("must_have", "nice_to_have")}
+    safe = {
+        key: [{**s, "line": hide_contact_details(s["line"] or (s.get("possible") or {}).get("line", ""))}
+              for s in match[key]]
+        for key in ("must_have", "nice_to_have")
+    }
     questions = _clean(generate_recruiter_questions(job_title, safe))
     if len(questions) >= 3:
         return {"source": "ai", "items": questions}

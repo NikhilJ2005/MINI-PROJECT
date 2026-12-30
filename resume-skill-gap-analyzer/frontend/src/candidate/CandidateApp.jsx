@@ -1,21 +1,13 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useState } from "react";
 import { analysisHeaders, apiJson } from "../api";
-import { getMyChecks } from "../session";
+import { forgetCheck, getMyChecks } from "../session";
 import { showToast } from "../Toast";
 import CheckForm from "./CheckForm";
 import CheckResult from "./CheckResult";
 
-const CodeChallenge = lazy(() => import("../CodeChallenge"));
-
 function CandidateApp() {
   const [report, setReport] = useState(null);
-  const [codeRunnerEnabled, setCodeRunnerEnabled] = useState(false);
-
-  useEffect(() => {
-    apiJson("/config")
-      .then((config) => setCodeRunnerEnabled(config.code_runner_enabled))
-      .catch(() => {}); // the challenge just stays hidden
-  }, []);
+  const [checks, setChecks] = useState(getMyChecks);
 
   const open = async ({ analysis_id: id, access_token: token }) => {
     try {
@@ -26,19 +18,24 @@ function CandidateApp() {
     }
   };
 
-  if (report) {
-    return (
-      <>
-        <CheckResult report={report} onBack={() => setReport(null)} />
-        {codeRunnerEnabled && <Suspense fallback={null}><CodeChallenge /></Suspense>}
-      </>
-    );
-  }
+  const remove = async (check) => {
+    if (!window.confirm(`Delete this check and the resume you uploaded for it?`)) return;
+    try {
+      await apiJson(`/analysis/${check.analysis_id}`, {
+        method: "DELETE", headers: analysisHeaders(check.access_token),
+      });
+      setChecks(forgetCheck(check.analysis_id));
+      showToast("Deleted");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
 
-  const checks = getMyChecks();
+  if (report) return <CheckResult report={report} onBack={() => setReport(null)} />;
+
   return (
     <>
-      <CheckForm onResult={(result) => { setReport(result); window.scrollTo(0, 0); }} />
+      <CheckForm onResult={(result) => { setReport(result); setChecks(getMyChecks()); window.scrollTo(0, 0); }} />
       {checks.length > 0 && (
         <section className="panel">
           <h2>Your earlier checks</h2>
@@ -49,7 +46,8 @@ function CandidateApp() {
                 <span className="muted">
                   {check.name} · {check.must_met} of {check.must_total} must-haves ·{" "}
                   {new Date(check.analyzed_at * 1000).toLocaleDateString([], { day: "numeric", month: "short" })}
-                </span>
+                </span>{" "}
+                <button className="btn-link danger" onClick={() => remove(check)}>Delete</button>
               </li>
             ))}
           </ul>

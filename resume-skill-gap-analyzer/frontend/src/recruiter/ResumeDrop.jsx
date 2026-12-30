@@ -59,14 +59,14 @@ function ResumeDrop({ jobId, onAdded }) {
         ) : (
           <>
             <p><strong>Drop resumes here</strong></p>
-            <p className="muted">PDF, Word, text or one ZIP. Up to {MAX_FILES} at a time.</p>
+            <p className="muted">PDF, Word, text, scans and photos, or a ZIP of them. Up to {MAX_FILES} at a time.</p>
             <button type="button" className="btn btn-primary" onClick={() => input.current.click()}>
               Choose files
             </button>
           </>
         )}
         <input
-          ref={input} type="file" multiple hidden accept=".pdf,.docx,.txt,.zip" aria-label="Resume files"
+          ref={input} type="file" multiple hidden accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.zip" aria-label="Resume files"
           onChange={(e) => {
             upload([...e.target.files]);
             e.target.value = "";

@@ -1,14 +1,16 @@
 """
 Matches resumes against a job's skills and shows the resume line behind each match.
 
-Everything here is plain text matching, so it is fast, gives the same answer every
-time and works without any AI service. A recruiter can check every result, because
-each skill comes with the line it was found in.
+The result comes from plain text matching, so it is fast and gives the same answer
+every time. A recruiter can check every result, because each skill comes with the line
+it was found in. For skills that are not found, modules/meaning.py may suggest a line
+that describes one in other words. Suggestions don't count until a person confirms them.
 """
 
 import re
 from typing import Dict, List, Optional, Tuple
 
+from modules import meaning
 from modules.resume_parser import (
     _term_pattern, get_compiled_patterns, get_flat_skills, get_skill_aliases,
 )
@@ -180,7 +182,55 @@ def match_skill(lines, skill: str) -> Dict:
     return {
         "skill": skill, "found": bool(best), "via": via,
         "from_work": bool(best and best["from_work"]), "line": best["line"] if best else "",
+        "possible": None, "confirmed": False,
     }
+
+
+def _add_suggestions(lines, results: List[Dict]) -> None:
+    """For skills that were not found, look for a line that describes them in other words."""
+    missing = {s["skill"]: s for s in results if not s["found"]}
+    sentences = [
+        (line, from_work) for line, from_work in lines
+        if len(line.split()) >= 4 and not _is_skill_line(line) and not _NOT_YET.search(line)
+    ]
+    for skill, number in meaning.suggest([line for line, _ in sentences], list(missing)).items():
+        line, from_work = sentences[number]
+        missing[skill]["possible"] = {"line": _shorten(line, 0, 0), "from_work": from_work}
+
+
+def _totals(must: List[Dict], nice: List[Dict]) -> Dict:
+    return {
+        "must_have": must, "nice_to_have": nice,
+        "must_met": sum(s["found"] for s in must), "must_total": len(must),
+        "nice_met": sum(s["found"] for s in nice), "nice_total": len(nice),
+        "must_from_work": sum(s["from_work"] for s in must),
+        "missing": [s["skill"] for s in must if not s["found"]],
+    }
+
+
+def confirm(match: Dict, skill: str, confirmed: bool) -> Optional[Dict]:
+    """The match with a suggestion counted, or no longer counted. None if there is no such suggestion."""
+    changed = False
+
+    def update(s: Dict) -> Dict:
+        nonlocal changed
+        if s["skill"] != skill or not s.get("possible"):
+            return s
+        changed = True
+        counted = s["possible"] if confirmed else {"line": "", "from_work": False}
+        return {**s, **counted, "found": confirmed, "confirmed": confirmed}
+
+    result = _totals([update(s) for s in match["must_have"]], [update(s) for s in match["nice_to_have"]])
+    return result if changed else None
+
+
+def keep_confirmed(old: Dict, new: Dict) -> Dict:
+    """Carry the recruiter's confirmations over to a new match, where the same line is still suggested."""
+    current = {s["skill"]: s.get("possible") for s in new["must_have"] + new["nice_to_have"]}
+    for s in old["must_have"] + old["nice_to_have"]:
+        if s.get("confirmed") and current.get(s["skill"]) == s["possible"]:
+            new = confirm(new, s["skill"], True)
+    return new
 
 
 def match_resume(text: str, skills: List[Dict]) -> Dict:
@@ -189,13 +239,8 @@ def match_resume(text: str, skills: List[Dict]) -> Dict:
     must, nice = [], []
     for skill in skills:
         (must if skill["must_have"] else nice).append(match_skill(lines, skill["name"]))
-    return {
-        "must_have": must, "nice_to_have": nice,
-        "must_met": sum(s["found"] for s in must), "must_total": len(must),
-        "nice_met": sum(s["found"] for s in nice), "nice_total": len(nice),
-        "must_from_work": sum(s["from_work"] for s in must),
-        "missing": [s["skill"] for s in must if not s["found"]],
-    }
+    _add_suggestions(lines, must + nice)
+    return _totals(must, nice)
 
 
 def rank(applicants: List[Dict]) -> List[Dict]:

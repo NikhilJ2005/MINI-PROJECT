@@ -1,15 +1,19 @@
-# HuggingFace cache
-resume-skill-gap-analyzer/backend/datasets/
 # Python
 __pycache__/
 *.pyc
-.env
+.pytest_cache/
+
+# Frontend
 node_modules/
-package-lock.json
-# Build output
 dist/
-# Database
+
+# Local settings and data
+.env
 *.db
-# IDE
+*.db-shm
+*.db-wal
+
+# Editors
 .vscode/
 .idea/
+resume-skill-gap-analyzer/backend/models/

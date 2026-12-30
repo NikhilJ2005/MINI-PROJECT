@@ -8,7 +8,7 @@
    skills by matching against the master skills list.
 
  Techniques used:
-   - PyMuPDF (fitz) for PDF text extraction
+   - PyMuPDF for PDF text extraction
    - spaCy NLP for noun-chunk and named-entity extraction
    - Regex word-boundary matching for precise skill detection
 =============================================================================
@@ -16,11 +16,13 @@
 
 import re
 import unicodedata
-from typing import Dict, List, Optional
+from typing import Dict, List, Tuple
 
-import fitz  # PyMuPDF — high-performance PDF text extraction
+import pymupdf
 import spacy
 from loguru import logger
+
+from modules.ocr import read_scan
 
 
 def normalize_pdf_text(text: str) -> str:
@@ -221,6 +223,8 @@ def hide_contact_details(text: str) -> str:
     return _PHONE_NUMBER.sub("[removed]", _EMAIL_OR_LINK.sub("[removed]", text))
 
 
+IMAGE_TYPES = ("jpg", "jpeg", "png")
+MIN_PDF_TEXT = 40  # a PDF with fewer characters than this is a scan
 MAX_UNPACKED_DOCX = 100 * 1024 * 1024
 
 
@@ -272,7 +276,7 @@ class ResumeParser:
         text = ""
         try:
             # Open the PDF from an in-memory byte stream
-            doc = fitz.open(stream=file_bytes, filetype="pdf")
+            doc = pymupdf.open(stream=file_bytes, filetype="pdf")
 
             # Iterate through every page and accumulate text
             for page_num in range(len(doc)):
@@ -546,22 +550,40 @@ class ResumeParser:
 
         return info
 
-    def read_text(self, file_bytes: bytes, filename: str) -> str:
-        """Get the text out of a resume file. Raises ValueError when there is none."""
+    def read_file(self, file_bytes: bytes, filename: str) -> Tuple[str, bool]:
+        """
+        Get the text out of a resume. Returns (text, scanned), where `scanned` means it
+        was read from a picture and may contain mistakes. Raises ValueError when there
+        is nothing to read.
+        """
+        extension = filename.lower().rpartition(".")[2]
         readers = {
-            ".pdf": self.extract_text_from_pdf,
-            ".docx": self.extract_text_from_docx,
-            ".txt": self.extract_text_from_txt,
+            "pdf": self.extract_text_from_pdf,
+            "docx": self.extract_text_from_docx,
+            "txt": self.extract_text_from_txt,
         }
-        reader = next((r for ext, r in readers.items() if filename.lower().endswith(ext)), None)
-        if reader is None:
-            raise ValueError(f"'{filename}' is not a PDF, Word (.docx) or text file.")
+        if extension not in readers and extension not in IMAGE_TYPES:
+            raise ValueError(f"'{filename}' is not a PDF, Word (.docx), text or image file.")
+
+        text, scanned = "", False
+        if extension in readers:
+            text = readers[extension](file_bytes)
+        if extension in IMAGE_TYPES or (extension == "pdf" and len(text.strip()) < MIN_PDF_TEXT):
+            # Bullet points often come out as a stray symbol, or as the letter e or o.
+            found = re.sub(r"(?m)^[ \t]*(?:[^\w\s(+]|[eo](?=\s+[A-Z]))[ \t]+", "• ",
+                           normalize_pdf_text(read_scan(file_bytes, extension)))
+            if len(found.strip()) > len(text.strip()):
+                text, scanned = found, True
+
         # Null and broken characters can't be stored or shown.
-        text = reader(file_bytes).replace("\x00", "").encode("utf-8", "ignore").decode()
+        text = text.replace("\x00", "").encode("utf-8", "ignore").decode()
         if not text.strip():
             logger.warning("[ResumeParser] No text extracted from file.")
-            raise ValueError(f"Could not extract text from '{filename}'. The file may be empty, corrupted, or image-based.")
-        return text
+            raise ValueError(f"We could not find any text in '{filename}'. It may be damaged, or too blurry to read.")
+        return text, scanned
+
+    def read_text(self, file_bytes: bytes, filename: str) -> str:
+        return self.read_file(file_bytes, filename)[0]
 
     # -----------------------------------------------------------------
     #  Main Parse Method (Entry Point)
