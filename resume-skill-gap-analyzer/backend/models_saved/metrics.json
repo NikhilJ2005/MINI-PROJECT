@@ -41,7 +41,7 @@
   },
   "train_samples": 6416,
   "test_samples": 1605,
-  "dataset_source": "HuggingFace (7521 samples) + Synthetic (500 samples)",
+  "dataset_source": "Simulated profiles (7521 samples) + Synthetic (500 samples)",
   "features": [
     "in_resume",
     "in_github",

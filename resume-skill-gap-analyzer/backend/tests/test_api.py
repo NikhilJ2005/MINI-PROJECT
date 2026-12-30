@@ -311,11 +311,19 @@ def test_code_review_works_with_ai_enabled(fake_groq):
 
 
 def test_missing_model_falls_back_and_is_not_asked_again(fake_groq):
-    fake = fake_groq('{"skills": ["Docker"]}', missing=[groq_llm.MODELS[0]])
-    assert groq_llm.extract_skills_with_llm("one", []) == ["Docker"]
-    assert groq_llm.extract_skills_with_llm("two", []) == ["Docker"]
+    fake = fake_groq("hello", missing=[groq_llm.MODELS[0]])
+    assert groq_llm._llm_call("system", "one") == groq_llm._llm_call("system", "two") == "hello"
     assert [c["model"] for c in fake.calls] == [
         groq_llm.MODELS[0], groq_llm.MODELS[1], groq_llm.MODELS[1]]
+
+
+def test_ai_never_adds_skills_to_a_resume(client, fake_groq):
+    without = analyze(client).json()
+    fake_groq(json.dumps({"skills": ["Scikit-learn"], "resume_tips": ["Tip"], "overall_advice": "Good"}))
+    result = analyze(client).json()
+    assert result["ai_feedback"]["resume_tips"] == ["Tip"]
+    assert result["resume_skills"] == without["resume_skills"]
+    assert result["executive_summary"]["match_score"] == 85.7
 
 
 def test_report_says_when_ai_is_down(client, fake_groq):

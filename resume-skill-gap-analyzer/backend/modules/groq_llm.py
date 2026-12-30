@@ -7,7 +7,6 @@
  allowing the app to work without LLM integration.
 
  Features:
-   - Enhanced skill extraction (catches implied/contextual skills)
    - AI Resume Coach (personalized improvement suggestions)
    - Interview question generation
    - Smart learning path generation
@@ -215,46 +214,6 @@ def _llm_call(
 
 
 # =========================================================================
-#  Skill Extraction
-# =========================================================================
-
-def extract_skills_with_llm(resume_text: str, known_skills: List[str]) -> List[str]:
-    """
-    Use LLM to extract skills from resume text, including implied/contextual ones.
-    Returns list of additional skills not already detected by regex.
-    """
-    if not is_available():
-        return []
-
-    system_prompt = (
-        "You are a technical recruiter AI. Extract ALL technical skills from the resume text. "
-        "Include explicitly mentioned skills AND implied skills (e.g., if someone mentions "
-        "'built a REST API with authentication', imply OAuth, JWT, API Design). "
-        "Return ONLY a JSON object with key 'skills' containing an array of skill name strings. "
-        "Use standard canonical names (e.g., 'JavaScript' not 'JS', 'Kubernetes' not 'k8s')."
-    )
-    user_prompt = f"Resume text:\n{resume_text[:4000]}"
-
-    result = _llm_call(system_prompt, user_prompt, json_mode=True, temperature=0.1)
-    if not result:
-        return []
-
-    try:
-        data = json.loads(result)
-        if not _validate_response(data, ["skills"], {"skills": list}):
-            logger.warning("[GroqLLM] Skill extraction response missing or invalid 'skills' key")
-            return []
-        llm_skills = data.get("skills", [])
-        # Return only skills not already found by regex
-        new_skills = [s for s in llm_skills if isinstance(s, str) and s not in known_skills]
-        logger.info(f"[GroqLLM] Extracted {len(new_skills)} additional skills via LLM")
-        return new_skills
-    except (json.JSONDecodeError, KeyError):
-        logger.warning("[GroqLLM] Failed to parse skill extraction response")
-        return []
-
-
-# =========================================================================
 #  AI Resume Coach
 # =========================================================================
 
@@ -275,11 +234,14 @@ def generate_ai_feedback(
     system_prompt = (
         "You are an expert career coach and resume reviewer. Provide actionable, specific advice "
         "to help the candidate improve their resume for the target role. Be encouraging but honest. "
+        "Never suggest claiming something the resume does not show. "
         "Return a JSON object with keys: "
         "'resume_tips' (array of 3-5 specific improvement tips), "
-        "'bullet_suggestions' (array of 2-3 bullet points the candidate could add to strengthen gaps), "
+        "'bullet_suggestions' (array of 2-3 stronger rewrites of bullet points already in the resume. "
+        "Use only facts from the resume. Never invent numbers, tools or achievements. Where a number "
+        "would help, leave a blank such as [X]% for the candidate to fill in), "
         "'overall_advice' (a brief 2-3 sentence encouraging summary), "
-        "'keyword_suggestions' (array of 5-8 keywords to add for ATS optimization), "
+        "'keyword_suggestions' (array of 5-8 keywords this role looks for that the resume lacks), "
         "'formatting_tips' (array of 2-3 resume formatting improvements)."
     )
     user_prompt = (

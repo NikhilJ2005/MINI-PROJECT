@@ -411,3 +411,18 @@ class TestSkillGapAnalyzer:
             required=[],
         )
         assert result["match_score"] == 0.0
+
+
+def test_training_data_is_only_called_real_when_it_is(tmp_path):
+    """The saved file always has simulated rows, whatever its name says."""
+    import json
+
+    from data.dataset_loader import DatasetLoader
+    loader = DatasetLoader()
+    rows = loader._generate_synthetic_data(n_samples=20)
+    loader.hf_data_path = tmp_path / "hf_processed.csv"
+    rows.to_csv(loader.hf_data_path, index=False)
+    assert "HuggingFace" not in loader.load_training_data()[2]
+    (tmp_path / "hf_metadata.json").write_text(json.dumps({"hf_rows": 5}))
+    assert loader.load_training_data()[2].startswith(
+        "HuggingFace (5 samples) + Simulated profiles (15 samples)")

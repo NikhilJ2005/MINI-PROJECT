@@ -38,7 +38,7 @@ SkillSync answers one question for small companies and placement cells: **"I got
 - Languages: Python (backend), JavaScript/React (frontend), CSS
 - Backend: FastAPI, Uvicorn
 - Frontend: Vite + React
-- ML / NLP: spaCy, scikit-learn (Logistic Regression + Decision Tree), HuggingFace dataset integration
+- ML / NLP: spaCy, scikit-learn (Logistic Regression + Decision Tree), trained on simulated candidate profiles
 - Optional LLM: Groq (gpt-oss)
 - Persistence: PostgreSQL when hosted, SQLite when running locally
 - Deployment: Docker & docker-compose, Railway

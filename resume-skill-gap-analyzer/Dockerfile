@@ -13,9 +13,9 @@ FROM python:3.11-slim AS backend
 
 WORKDIR /app
 
-# Install system deps (curl needed for healthcheck)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl build-essential && rm -rf /var/lib/apt/lists/*
+# curl is needed for the healthcheck
+RUN apt-get update && apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/*
 
 # Install Python deps
 COPY backend/requirements.txt .
@@ -24,9 +24,6 @@ RUN python -m spacy download en_core_web_sm
 
 # Copy backend code
 COPY backend/ .
-
-# Build training datasets at build time (uses streaming HF data + simulation)
-RUN python build_datasets.py || echo "Dataset build completed with warnings (non-fatal)"
 
 # Copy built frontend into static directory
 COPY --from=frontend-build /app/dist ./static

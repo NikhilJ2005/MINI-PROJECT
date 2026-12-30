@@ -138,9 +138,10 @@ def create_jobs_router(state, limiter) -> APIRouter:
             raise HTTPException(401, "Your demo session has ended. Please start a new one.")
         return found
 
-    def own_job(job_id: int, ws: Dict = Depends(workspace)) -> Dict:
-        job = store().get_job(ws["id"], job_id)
+    def own_job(job_id: int, x_workspace_token: str = Header("")) -> Dict:
+        job = store().get_job(x_workspace_token, job_id)
         if not job:
+            workspace(x_workspace_token)  # explains it when the whole session has ended
             raise HTTPException(404, "That job was not found.")
         return job
 
@@ -150,7 +151,7 @@ def create_jobs_router(state, limiter) -> APIRouter:
     def ranked(job: Dict) -> List[Dict]:
         return rank(store().list_applicants(job["id"]))
 
-    def add_sample_job(workspace_id: str) -> None:
+    def sample_job() -> Dict:
         if not sample_cache:
             with open(_SAMPLE_PATH, encoding="utf-8") as f:
                 sample = json.load(f)
@@ -159,10 +160,7 @@ def create_jobs_router(state, limiter) -> APIRouter:
                 for r in sample.pop("resumes")
             ]
             sample_cache.update(sample)
-        job_id = store().create_job(
-            workspace_id, sample_cache["title"], sample_cache["description"], sample_cache["skills"], True)
-        for person in sample_cache["people"]:
-            store().save_applicant(job_id, *person)
+        return sample_cache
 
     # ------------------------------------------------------------- sign-in
     @router.post("/demo/recruiter")
@@ -170,10 +168,9 @@ def create_jobs_router(state, limiter) -> APIRouter:
     def start_recruiter_demo(request: Request):
         """Open a private workspace with a sample job in it. Asks for no personal details."""
         try:
-            token, workspace_id, expires_at = store().create_workspace()
+            token, expires_at = store().create_workspace(sample_job())
         except LimitReached as e:
             raise HTTPException(503, str(e))
-        add_sample_job(workspace_id)
         return {"token": token, "expires_at": expires_at, "days": WORKSPACE_DAYS}
 
     @router.delete("/workspace")
