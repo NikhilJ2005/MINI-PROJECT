@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 =============================================================================
- Build-Time Dataset Processor
+ Training Dataset Builder (run by hand, not part of the deploy)
 =============================================================================
  Generates a large, realistic training dataset by:
    1. Trying to download real HuggingFace resume/job datasets (if network available)
@@ -14,8 +14,12 @@
 
  Outputs: datasets/hf_processed.csv
 
+ The app does not need this: it loads the trained models in models_saved/. Run it
+ only to retrain them. It can take several minutes.
+
  Usage:
    cd backend
+   pip install datasets
    python build_datasets.py
 =============================================================================
 """

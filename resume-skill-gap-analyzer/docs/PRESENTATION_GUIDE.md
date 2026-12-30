@@ -75,6 +75,9 @@ A recruiter has to be able to explain a decision. Here, every result points to a
 **Isn't this just keyword search?**
 It is text matching, but it also checks *where* a skill appears. Someone who used Docker in a job ranks above someone who only listed it.
 
+**What was the ML trained on?**
+Simulated candidate profiles, not real resumes. Real labelled hiring data is private and hard to get. A script can add public resume data, but the saved models don't use any.
+
 **What does the 98% model accuracy mean?**
 The training labels came from hand-written rules, so it shows how well the models learned those rules. It does *not* mean 98% accuracy at predicting good hires. Say this before anyone asks.
 

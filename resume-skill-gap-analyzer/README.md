@@ -164,7 +164,7 @@ All LLM features are **optional** — the app works fully without them.
 ### Ensemble Approach
 - **Logistic Regression**: Calibrated confidence scores (0-100%) per skill
 - **Decision Tree** (max depth 15): Interpretable rules + feature importance
-- Trained on HuggingFace resume data plus simulated candidates
+- Trained on simulated candidate profiles. `build_datasets.py` can add real resume data from HuggingFace if you retrain. It is run by hand and is not part of the deploy
 - The training labels come from hand-written rules, so the reported accuracy shows how well the models learned those rules, not how well they predict hiring results
 
 ### Skill Gap Scoring
@@ -202,7 +202,7 @@ resume-skill-gap-analyzer/
 │       ├── sample_job.json         # The demo job and its made-up applicants
 │       ├── job_roles.json          # 20 job roles with requirements
 │       ├── skill_aliases.json      # 150+ alias→canonical mappings
-│       └── dataset_loader.py       # HuggingFace dataset integration
+│       └── dataset_loader.py       # Training data for retraining the ML models
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                 # Picks the recruiter or candidate side

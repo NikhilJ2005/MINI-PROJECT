@@ -330,8 +330,8 @@ class SkillGapMLModel:
                 "they reduce individual errors."
             ),
             "training_explanation": (
-                "Models trained on HuggingFace resume data and simulated "
-                "candidates. The training labels come from hand-written rules, "
+                "Models trained on simulated candidate profiles. "
+                "The training labels come from hand-written rules, "
                 "so the accuracy shows how well the models learned those rules, "
                 "not how well they predict real hiring results. "
                 f"Features used: {', '.join(self.FEATURE_NAMES)}. "

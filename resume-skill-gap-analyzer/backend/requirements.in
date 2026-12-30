@@ -22,5 +22,4 @@ openpyxl
 psycopg[binary]
 psycopg-pool
 slowapi
-datasets
 pytest
