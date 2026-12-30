@@ -68,7 +68,7 @@ jobs:
       - run: npm run build
 
   docker:
-    name: Docker image starts
+    name: Docker image and local setup
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,4 +82,15 @@ jobs:
           curl -sf localhost:8000/config | grep -q '"meaning_search":true'
           docker exec app python -c "from modules.ocr import _language_data; assert _language_data()"
       - if: failure()
-        run: docker logs app
+        run: docker logs app || true
+      - name: The one-command local setup works
+        working-directory: resume-skill-gap-analyzer
+        run: |
+          docker rm -f app
+          docker compose up --build --detach --wait --wait-timeout 240
+          curl -sf localhost:5173/ | grep -q SkillSync
+          curl -sf localhost:5173/api/health
+          curl -sf -X POST localhost:5173/api/demo/recruiter | grep -q token
+      - if: failure()
+        working-directory: resume-skill-gap-analyzer
+        run: docker compose ps; docker compose logs --tail 50
