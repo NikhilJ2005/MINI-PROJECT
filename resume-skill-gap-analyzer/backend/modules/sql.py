@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from loguru import logger
 
 STARTUP_WAIT_SECONDS = 60
+CHECK_AFTER_IDLE_SECONDS = 30
 
 
 def _clean(value: Any) -> Any:
@@ -34,6 +35,9 @@ class SqliteConnection:
         """Run an INSERT and return the new row's id."""
         return self._raw.execute(f"{sql} RETURNING id", tuple(values)).fetchall()[0]["id"]
 
+    def insert_many(self, sql: str, rows: Iterable[Iterable]) -> None:
+        self._raw.executemany(sql, rows)
+
     def script(self, sql: str) -> None:
         self._raw.executescript(sql)
 
@@ -48,8 +52,16 @@ class PostgresConnection:
     def __init__(self, raw) -> None:
         self._raw = raw
 
+    @staticmethod
+    def _translate(sql: str) -> str:
+        return sql.replace("%", "%%").replace("?", "%s")
+
     def execute(self, sql: str, values: Iterable = ()):
-        return self._raw.execute(sql.replace("%", "%%").replace("?", "%s"), [_clean(v) for v in values])
+        return self._raw.execute(self._translate(sql), [_clean(v) for v in values])
+
+    def insert_many(self, sql: str, rows: Iterable[Iterable]) -> None:
+        with self._raw.cursor() as cursor:
+            cursor.executemany(self._translate(sql), [[_clean(v) for v in row] for row in rows])
 
     def insert(self, sql: str, values: Iterable) -> int:
         return self.execute(f"{sql} RETURNING id", values).fetchone()["id"]
@@ -85,6 +97,8 @@ class Sqlite:
         finally:
             raw.close()
 
+    single = connect
+
     def close(self) -> None:
         pass
 
@@ -111,17 +125,29 @@ class Postgres:
                 logger.warning("[Database] Postgres is not answering yet, trying again")
                 time.sleep(2)
 
-        # check: replace connections that died while idle, such as after a database restart.
+        def check(raw) -> None:
+            # Replace connections that died while idle, such as after a database restart.
+            # Checking is a trip to the database, so skip it for one that was just used.
+            if time.monotonic() - getattr(raw, "last_used", 0) > CHECK_AFTER_IDLE_SECONDS:
+                ConnectionPool.check_connection(raw)
+
         self._pool = ConnectionPool(
-            url, min_size=1, max_size=10, timeout=15, open=True,
-            kwargs={"row_factory": dict_row, "connect_timeout": 5},
-            check=ConnectionPool.check_connection,
+            url, min_size=1, max_size=10, timeout=15, open=True, check=check,
+            kwargs={"row_factory": dict_row, "connect_timeout": 5, "autocommit": True},
         )
 
     @contextmanager
     def connect(self):
-        with self._pool.connection() as raw:  # commits, or rolls back on an error
+        """A transaction: everything inside is saved together, or not at all."""
+        with self.single() as conn, conn._raw.transaction():
+            yield conn
+
+    @contextmanager
+    def single(self):
+        """For one statement. Saves the two extra trips that start and end a transaction."""
+        with self._pool.connection() as raw:
             yield PostgresConnection(raw)
+            raw.last_used = time.monotonic()
 
     def close(self) -> None:
         self._pool.close()

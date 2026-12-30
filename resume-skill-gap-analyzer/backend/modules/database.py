@@ -61,7 +61,7 @@ class Database:
             self.storage = "file" if kept else "temporary file"
             if not kept and os.getenv("RAILWAY_ENVIRONMENT_NAME"):
                 logger.error("[Database] Data will be LOST on every deploy. Set DATABASE_URL to keep it.")
-        self._connect = self._engine.connect
+        self._connect, self._single = self._engine.connect, self._engine.single
         self._init_tables()
         logger.info(f"[Database] Ready, using {self.storage}")
 

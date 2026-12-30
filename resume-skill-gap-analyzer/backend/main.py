@@ -57,7 +57,6 @@ from modules.report_generator import ReportGenerator
 from modules.database import Database
 from modules.groq_llm import (
     is_available as groq_available,
-    extract_skills_with_llm,
     generate_ai_feedback,
     generate_interview_questions,
     generate_learning_path,
@@ -460,19 +459,6 @@ def _build_report(
     for_recruiter: bool,
 ) -> Dict:
     """Score the candidate and build the report. Blocking: call it from a thread."""
-    # LLM-enhanced skill extraction (if Groq is available)
-    if groq_available():
-        try:
-            llm_extra_skills = extract_skills_with_llm(resume_text, claimed_skills)
-            if llm_extra_skills:
-                # Only add skills that are in the master list
-                all_master = [s for cat in state.skills_master.values() for s in cat]
-                valid_extras = [s for s in llm_extra_skills if s in all_master]
-                claimed_skills = list(set(claimed_skills) | set(valid_extras))
-                logger.info(f"[GroqLLM] Added {len(valid_extras)} LLM-detected skills")
-        except Exception as e:
-            logger.warning(f"[GroqLLM] Skill extraction failed (non-critical): {e}")
-
     # Feature engineering
     skill_matrix = state.feature_engineer.create_skill_matrix(
         claimed_skills,
@@ -1790,7 +1776,7 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
                 for tip in feedback["resume_tips"][:5]:
                     write_text(f"  - {tip}", fontsize=9)
             if feedback.get("keyword_suggestions"):
-                write_text(f"ATS Keywords to Add: {', '.join(feedback['keyword_suggestions'])}", fontsize=9)
+                write_text(f"Keywords to add, if you have used them: {', '.join(feedback['keyword_suggestions'])}", fontsize=9)
             y += 5
 
         # --- AI Interview Prep (if available) ---

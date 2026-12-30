@@ -57,6 +57,7 @@ React (Vite) ──► FastAPI
 1. Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub Repo** and pick this repo. The root `Dockerfile` builds the frontend and backend into one service.
 2. Under **Variables**, add `GROQ_API_KEY` and `GITHUB_TOKEN`. Both are optional.
 3. Add a database so jobs and resumes survive a deploy: **+ Create → Database → PostgreSQL**. Then, in the **app's** Variables, add `DATABASE_URL` with the value `${{Postgres.DATABASE_URL}}` (use your database service's name if it isn't `Postgres`). The app creates its own tables.
+   Keep the app and the database in the **same region** (each service's Settings → Region). Far apart, every page takes seconds.
 4. Check it: open `/config` on your site. It should say `"storage": "postgres"`. If it says `"temporary file"`, step 3 is missing and every deploy deletes the data.
 
 > Railway gives $5 free trial credit (no card needed). The $5/mo Hobby plan provides 8GB RAM and no cold starts.
@@ -148,10 +149,11 @@ A report's owner sends the `access_token` they got from `/analyze` as an `X-Anal
 
 When `GROQ_API_KEY` is set, the app activates AI-powered features using `gpt-oss-120b`, falling back to `gpt-oss-20b`:
 
-1. **Smart Skill Extraction**: Detects implied skills regex misses (e.g., "built distributed system" → Kafka, microservices)
-2. **AI Resume Coach**: Personalized improvement tips, bullet point suggestions, ATS keyword recommendations
-3. **Interview Prep**: Role-specific questions based on skill gaps and unproven claims
-4. **Learning Path**: Prioritized weekly plan with specific resources and project ideas
+1. **AI Resume Coach**: improvement tips, stronger versions of your own bullet points, and keywords the role looks for. It is told not to invent achievements
+2. **Interview Prep**: role-specific questions based on skill gaps and claims
+3. **Learning Path**: a prioritized weekly plan with resources and project ideas
+
+AI never adds skills to a resume or changes a score.
 
 All LLM features are **optional** — the app works fully without them.
 

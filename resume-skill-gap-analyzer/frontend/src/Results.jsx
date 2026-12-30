@@ -302,7 +302,7 @@ const Results = memo(function Results({ report }) {
                             )}
                             {report.ai_feedback.bullet_suggestions?.length > 0 && (
                                 <div className="ai-bullets">
-                                    <h4>Suggested Bullet Points to Add</h4>
+                                    <h4>Stronger Versions of Your Bullet Points</h4>
                                     <ul>
                                         {report.ai_feedback.bullet_suggestions.map((bullet, i) => (
                                             <li key={i}>{bullet}</li>
@@ -312,7 +312,7 @@ const Results = memo(function Results({ report }) {
                             )}
                             {report.ai_feedback.keyword_suggestions?.length > 0 && (
                                 <div className="ai-keywords">
-                                    <h4>ATS Keywords to Add</h4>
+                                    <h4>Keywords to Add, If You Have Used Them</h4>
                                     <div className="keyword-tags">
                                         {report.ai_feedback.keyword_suggestions.map((kw, i) => (
                                             <span key={i} className="keyword-tag">{kw}</span>
