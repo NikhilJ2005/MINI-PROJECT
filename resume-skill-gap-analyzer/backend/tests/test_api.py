@@ -264,9 +264,12 @@ def test_ai_never_adds_skills_to_a_resume(client, fake_groq):
     assert result["match"] == without["match"]
 
 
-def test_made_up_numbers_are_dropped_from_suggested_lines():
-    lines = ["Cut costs by 30%", "Served 1,200 users in 2024", "Served [X] users", None, "Kept the books"]
-    assert groq_llm.keep_known_facts(lines, "Served 1200 users, 2024") == lines[1:3] + lines[4:]
+def test_made_up_facts_are_dropped_from_suggested_lines(client):
+    resume = "Built REST APIs in Python for 1200 users in 2024. Reduced costs."
+    good = ["Designed REST APIs in Python for 1,200 users", "Reduced hosting costs", "Built [number] endpoints"]
+    bad = ["Cut costs by 30%", "Built microservices in Python", "Built APIs, improving speed by [X]%",
+           "Built APIs, ensuring reliability", None]
+    assert groq_llm.keep_known_facts(bad + good, resume) == good
     assert groq_llm.keep_known_facts("junk", "") == []
 
 

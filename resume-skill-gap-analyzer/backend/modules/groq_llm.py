@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional
 
 from loguru import logger
 
+from modules.resume_parser import find_skills
+
 # Groq client -- initialized lazily
 _client = None
 _available = False
@@ -201,12 +203,22 @@ def _llm_call(
 #  AI Resume Coach
 # =========================================================================
 
+# Words that claim a result. The AI likes to add them, with a blank for the number.
+_RESULTS = re.compile(
+    r"\b(improv|reduc|increas|decreas|boost|optimi[sz]|accelerat|enhanc|ensur|sav|cut|doubl|halv|streamlin)", re.IGNORECASE)
+
+
 def keep_known_facts(lines: Any, resume_text: str) -> List[str]:
-    """Drop suggested resume lines with a number that is not in the resume: the AI made it up."""
-    known = set(re.findall(r"\d+", resume_text.replace(",", "")))
+    """Drop suggested resume lines that claim a number, a skill or a result the resume doesn't have."""
+    def facts(text: str):
+        return (
+            set(re.findall(r"\d+", text.replace(",", ""))) | find_skills(text)
+            | {word.lower() for word in _RESULTS.findall(text)}
+        )
+    known = facts(resume_text)
     return [
         line for line in (lines if isinstance(lines, list) else [])
-        if isinstance(line, str) and set(re.findall(r"\d+", line.replace(",", ""))) <= known
+        if isinstance(line, str) and facts(line) <= known
     ]
 
 
@@ -231,9 +243,9 @@ def generate_ai_feedback(
         "Return a JSON object with keys: "
         "'resume_tips' (array of 3-5 specific improvement tips), "
         "'bullet_suggestions' (array of 2-3 stronger rewrites of bullet points already in the resume. "
-        "Use only facts from the resume. Never invent numbers, tools, results or achievements, and do "
-        "not add praise or benefits such as 'ensuring accuracy' that the resume does not mention. "
-        "Where a number would help, leave a blank such as [X] for the candidate to fill in), "
+        "Use a stronger verb and a clearer order, but only facts from the resume. Never add a tool, a "
+        "number, a result or a benefit it does not mention, not even with a blank: 'improving speed by "
+        "[X]%' is not allowed. You may leave a blank for a simple count, such as '[number] endpoints'), "
         "'overall_advice' (a brief 2-3 sentence encouraging summary), "
         "'keyword_suggestions' (array of 5-8 keywords this role looks for that the resume lacks), "
         "'formatting_tips' (array of 2-3 resume formatting improvements)."
@@ -334,7 +346,7 @@ def generate_recruiter_questions(job_title: str, match: Dict) -> Optional[List[D
                     f", but this line may describe it: \"{s['line']}\"" if s["line"] else ""))
             else:
                 where = "used in a job or project" if s["from_work"] else "only mentioned"
-                proof.append(f"- {s['skill']} ({label}, {where}): \"{s['line']}\"")
+                proof.append(f"- {s['skill']} ({label}, {where})" + (f": \"{s['line']}\"" if s["line"] else ""))
 
     system_prompt = (
         "You help a recruiter prepare to interview one candidate. You get the job title and, for each "

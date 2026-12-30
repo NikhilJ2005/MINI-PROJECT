@@ -61,11 +61,13 @@ def _clean(items) -> List[Dict]:
 
 def write_questions(job_title: str, match: Dict) -> Dict:
     """Returns {"source": "ai" or "resume", "items": [{skill, question, listen_for}]}."""
-    safe = {
-        key: [{**s, "line": hide_contact_details(s["line"] or (s.get("possible") or {}).get("line", ""))}
-              for s in match[key]]
-        for key in ("must_have", "nice_to_have")
-    }
+    def useful_line(s: Dict) -> str:
+        """The proof to ask about. A bare list of skills is left out: it only leads to vague questions."""
+        if s["found"]:
+            return hide_contact_details(s["line"]) if s["from_work"] else ""
+        return hide_contact_details(s["possible"]["line"]) if s.get("possible") else ""
+
+    safe = {key: [{**s, "line": useful_line(s)} for s in match[key]] for key in ("must_have", "nice_to_have")}
     questions = _clean(generate_recruiter_questions(job_title, safe))
     if len(questions) >= 3:
         return {"source": "ai", "items": questions}

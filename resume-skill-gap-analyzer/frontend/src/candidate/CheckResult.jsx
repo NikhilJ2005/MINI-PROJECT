@@ -51,7 +51,7 @@ function Tips({ feedback }) {
         <>
           <h3>Stronger versions of your lines</h3>
           <p className="muted">
-            Fill in blanks such as [X] with real numbers. Leave out anything that isn&rsquo;t true for you.
+            Written by AI from your own lines. Fill in any blanks, and leave out anything that isn&rsquo;t true for you.
           </p>
           <ul className="bullets">{feedback.bullet_suggestions.map((line, i) => <li key={i}>{line}</li>)}</ul>
         </>

@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { apiJson } from "../api";
 import SkillProof, { Dots } from "../SkillProof";
 import { showToast } from "../Toast";
 
 const DECISIONS = [["shortlist", "Shortlist"], ["maybe", "Maybe"], ["reject", "Reject"]];
 
-function Questions({ url, person, onChange }) {
+function Questions({ url, person, onChange, saved }) {
   const [busy, setBusy] = useState(false);
   const { questions } = person;
 
@@ -16,6 +16,7 @@ function Questions({ url, person, onChange }) {
   const write = async () => {
     setBusy(true);
     try {
+      await saved(); // the server must know about the shortlist first
       onChange(person.id, { questions: await apiJson(`${url}/questions`, { method: "POST" }) });
     } catch (err) {
       showToast(err.message, "error");
@@ -72,10 +73,16 @@ function Applicant({ jobId, person, onChange, onRanked, onRemove, comparing, onC
   const missing = match.missing.filter((skill) => !possible.includes(skill));
   const url = `/jobs/${jobId}/applicants/${person.id}`;
 
+  const saving = useRef(null); // the latest save, so that later steps can wait for it
+
   const save = async (changes) => {
     onChange(person.id, changes); // show it at once, put it back if saving fails
+    // One at a time, so that quick clicks reach the server in the order they were made.
+    const request = Promise.resolve(saving.current).catch(() => {})
+      .then(() => apiJson(url, { method: "PATCH", json: changes }));
+    saving.current = request;
     try {
-      await apiJson(url, { method: "PATCH", json: changes });
+      await request;
       return true;
     } catch (err) {
       onChange(person.id, { status: person.status, notes: person.notes });
@@ -169,7 +176,7 @@ function Applicant({ jobId, person, onChange, onRanked, onRemove, comparing, onC
             <SkillProof title="Must-have" skills={match.must_have} onConfirm={confirmSkill} />
             <SkillProof title="Nice-to-have" skills={match.nice_to_have} onConfirm={confirmSkill} />
           </div>
-          <Questions url={url} person={person} onChange={onChange} />
+          <Questions url={url} person={person} onChange={onChange} saved={() => saving.current} />
           <label className="form-label" htmlFor={`notes-${person.id}`}>Notes</label>
           <textarea
             id={`notes-${person.id}`} className="text-input" rows={2} maxLength={2000} value={notes}

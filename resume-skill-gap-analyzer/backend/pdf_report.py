@@ -65,7 +65,7 @@ def report_html(report: Dict) -> str:
                  _list(feedback.get("resume_tips") or [])]
         if feedback.get("bullet_suggestions"):
             html += ["<h3>Stronger versions of your lines</h3>",
-                     '<p class="grey">Fill in blanks such as [X]. Leave out anything that isn\'t true for you.</p>',
+                     '<p class="grey">Written by AI from your own lines. Leave out anything that isn\'t true for you.</p>',
                      _list(feedback["bullet_suggestions"])]
         if feedback.get("keyword_suggestions"):
             html += ["<h3>Words this role looks for</h3>",

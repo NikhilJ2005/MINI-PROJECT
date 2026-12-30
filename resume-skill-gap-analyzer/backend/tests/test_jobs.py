@@ -440,6 +440,7 @@ def test_ai_questions_are_checked_and_contact_details_removed(visitor, monkeypat
     assert result["items"][0] == {"skill": "Python", "question": "Q0", "listen_for": ""}
     assert "40 shops" in seen["text"]
     assert not any(secret in seen["text"] for secret in ("98765", "boss@", "Asha"))
+    assert "Python, Docker, SQL" not in seen["text"]  # a bare list leads to vague questions
     # Too few usable questions: fall back to the resume.
     monkeypatch.setattr(interview, "generate_recruiter_questions", lambda *a: [{"question": "Only one"}])
     assert visitor.call("POST", f"{url}/questions").json()["source"] == "resume"
