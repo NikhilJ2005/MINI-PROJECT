@@ -65,7 +65,6 @@ class SkillGapAnalyzer:
         ml_predictions: Dict[str, list],
         probabilities: List[float],
         skill_matrix: pd.DataFrame,
-        code_quality_score: float = None,
         github_checked: bool = True,
     ) -> Dict:
         """
@@ -128,7 +127,6 @@ class SkillGapAnalyzer:
         # Use sets for O(1) lookup instead of O(n) list scan
         claimed_set = set(claimed_skills)
         demonstrated_set = set(demonstrated_skills)
-        all_combined = claimed_set | demonstrated_set
 
         # Build case-insensitive lookup maps as fallback
         # (handles edge cases where skill casing differs between sources)
@@ -250,14 +248,11 @@ class SkillGapAnalyzer:
         # --- Step 7: Calculate composite ranking score ---
         # The resume decides 100 points: 75 for required skills, 25 for nice-to-have
         # (or all 100 for required skills when the role has no nice-to-haves).
-        # GitHub can only add to that: up to 10 for verified required skills and
-        # up to 5 for code quality.
+        # GitHub can only add to that: up to 10 for verified required skills.
         resume_points = match_score
         if total_nice > 0:
             resume_points = match_score * 0.75 + nice_to_have_score * 0.25
         github_bonus = 10 * strong_count / max(total_required, 1)
-        if code_quality_score is not None:
-            github_bonus += 5 * min(1.0, max(0.0, code_quality_score / 10))
         composite_score = round(min(100.0, resume_points + github_bonus), 1)
 
         logger.info(f"[SkillGapAnalyzer] RoleFit: {match_score}% | Gap: {gap_score}% | Confidence: {confidence}% | Composite: {composite_score}% | ProofRate: {proof_rate}%")

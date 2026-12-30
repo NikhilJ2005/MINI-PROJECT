@@ -385,7 +385,6 @@ class ReportGenerator:
             A list of dicts with skill, priority, and suggested_path.
         """
         learning_path = []
-        all_missing = set(missing_required) | set(missing_nice_to_have or [])
 
         sorted_required = self._topological_sort_skills(missing_required)
         for skill in sorted_required:

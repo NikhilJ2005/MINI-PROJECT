@@ -40,7 +40,6 @@ def app(tmp_path_factory, new_database):
     patch = pytest.MonkeyPatch()
     new_database(patch, tmp_path_factory.mktemp("data"))
     patch.delenv("GROQ_API_KEY", raising=False)
-    patch.setattr(main, "RECRUITER_PASSWORD", "")
     patch.setattr(main.limiter, "enabled", False)
     with TestClient(main.app) as c:
         yield c
@@ -114,10 +113,6 @@ def test_visitors_cannot_reach_each_others_jobs(app, method, path):
     assert owner.call("GET", f"/jobs/{job}").json() == before
 
 
-def test_the_old_recruiter_pages_stay_locked_for_demo_visitors(visitor):
-    assert visitor.call("GET", "/candidates").status_code == 401
-
-
 def test_workspaces_end_after_a_week_and_their_data_is_deleted(visitor, monkeypatch):
     store = main.state.jobs
     job = visitor.new_job()
@@ -144,7 +139,8 @@ def test_candidate_uploads_are_deleted_after_a_week(app):
     with db._connect() as conn:
         conn.execute("UPDATE candidates SET created_at = ? WHERE id = ?", (time.time() - 8 * 86400, old))
     main.delete_old_data()
-    assert db.get_candidate(old) is None and db.get_candidate(new)
+    with db._connect() as conn:
+        assert [r["id"] for r in conn.execute("SELECT id FROM candidates").fetchall()] == [new]
 
 
 def test_limits(visitor, monkeypatch):

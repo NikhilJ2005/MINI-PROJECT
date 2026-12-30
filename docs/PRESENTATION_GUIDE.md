@@ -46,7 +46,7 @@ People with equal results share a rank.
 | Backend | Python, FastAPI | Good libraries for reading PDFs and for ML |
 | Frontend | React 19, Vite | Two sides, recruiter and candidate, loaded separately |
 | Database | PostgreSQL (SQLite on a laptop) | Data survives every deploy, and many people can write at once |
-| Reading files | PyMuPDF, python-docx, spaCy | PDF text, Word text, finding names |
+| Reading files | PyMuPDF, python-docx, Tesseract, spaCy | PDF text, Word text, scans and photos, finding names |
 | ML | scikit-learn: Logistic Regression and Decision Tree | Used on the candidate side only |
 | AI | Groq (gpt-oss), optional | Resume tips, interview questions, learning path |
 | Hosting | Docker on Railway | Frontend and backend as one service |
@@ -68,6 +68,7 @@ Pipeline: read resume → match skills → check GitHub → ML models → AI tip
 - Emails, links and phone numbers are removed before any text goes to the AI. For interview questions, it only sees the matching resume lines
 - Each visitor gets a private workspace, opened by a random token only their browser holds. The database stores only a hash of it
 - Uploads are deleted after 7 days, or at once with **Delete everything now**
+- Scans are read in a separate process that can't see any passwords or keys, and is stopped if it takes too long
 - Limits on file size, number of jobs and number of requests
 - Names and notes are written to Excel as text, so they can't run as formulas
 
@@ -89,13 +90,13 @@ Only for writing: tips, practice questions, interview questions, and suggesting 
 The training labels came from hand-written rules, so it shows how well the models learned those rules. It does *not* mean 98% accuracy at predicting good hires. Say this before anyone asks.
 
 **What can it get wrong?**
-It can miss a skill written in an unusual way, it can't read scanned images, and it can't tell whether a claim is true. That is why it shows proof and never rejects anyone by itself.
+It can miss a skill written in an unusual way, it can misread a blurry scan (those are marked), and it can't tell whether a claim is true. That is why it shows proof and never rejects anyone by itself.
 
 **Does it reject people automatically?**
 No. It only orders them. A person makes every decision.
 
 **What would a real company need next?**
-Real accounts, reading scanned resumes, and a fairness check on real hiring data.
+Real accounts, more languages than English, and a fairness check on real hiring data.
 
 ## 8. Main API endpoints
 

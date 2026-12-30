@@ -15,13 +15,13 @@ function CheckForm({ onResult }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    apiJson("/job-roles").then((r) => setRoles(r.job_roles.map((j) => j.name))).catch(() => {});
+    apiJson("/job-roles").then((r) => setRoles(r.job_roles)).catch(() => {});
   }, []);
 
   const pick = (picked) => {
     if (!picked) return;
-    const ok = /\.(pdf|docx|txt)$/i.test(picked.name);
-    setError(ok ? "" : "Use a PDF, Word (.docx) or text file.");
+    const ok = /\.(pdf|docx|txt|png|jpe?g)$/i.test(picked.name);
+    setError(ok ? "" : "Use a PDF, Word (.docx), text or image file.");
     if (ok) setFile(picked);
   };
 
@@ -74,12 +74,12 @@ function CheckForm({ onResult }) {
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => { e.preventDefault(); setDragging(false); pick(e.dataTransfer.files[0]); }}
       >
-        <p>{file ? <strong>{file.name}</strong> : "Drop your resume here (PDF, Word or text)"}</p>
+        <p>{file ? <strong>{file.name}</strong> : "Drop your resume here (PDF, Word, text or a clear photo)"}</p>
         <button type="button" className="btn" onClick={() => input.current.click()}>
           {file ? "Choose another file" : "Choose file"}
         </button>
         <input
-          ref={input} type="file" hidden accept=".pdf,.docx,.txt" aria-label="Resume file"
+          ref={input} type="file" hidden accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" aria-label="Resume file"
           onChange={(e) => { pick(e.target.files[0]); e.target.value = ""; }}
         />
       </div>

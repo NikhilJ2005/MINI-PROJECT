@@ -35,7 +35,7 @@ function SkillProof({ title, skills }) {
   if (!skills.length) return null;
   return (
     <div>
-      <h4>{title}</h4>
+      <h3>{title}</h3>
       <ul className="proof">
         {skills.map((s) => <li key={s.skill}><Proof skill={s} /></li>)}
       </ul>

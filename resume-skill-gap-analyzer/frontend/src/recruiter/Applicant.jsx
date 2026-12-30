@@ -43,7 +43,7 @@ function Questions({ url, person, onChange }) {
   }
   return (
     <div className="questions">
-      <h4>Interview questions</h4>
+      <h3>Interview questions</h3>
       <p className="muted">
         {questions.source === "ai"
           ? "Written by AI from this resume and job. Read them before you use them."
@@ -150,6 +150,9 @@ function Applicant({ jobId, person, onChange, onRemove, comparing, onCompare }) 
             {/^https:\/\//.test(person.github_url) && <a href={person.github_url} target="_blank" rel="noreferrer">GitHub</a>}
             {person.education && <span className="muted">{person.education}</span>}
           </p>
+          {person.scanned && (
+            <p className="note">This resume was read from a scan or photo, so some words may be wrong.</p>
+          )}
           <div className="proof-columns">
             <SkillProof title="Must-have" skills={match.must_have} />
             <SkillProof title="Nice-to-have" skills={match.nice_to_have} />

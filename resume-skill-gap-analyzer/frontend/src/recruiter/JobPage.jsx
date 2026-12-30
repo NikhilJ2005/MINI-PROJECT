@@ -80,7 +80,8 @@ function JobPage({ jobId }) {
       <ResumeDrop jobId={job.id} onAdded={load} />
 
       {applicants.length > 0 && (
-        <section className="panel">
+        <section className="panel" aria-label="Applicants">
+          <h2 className="visually-hidden">Applicants</h2>
           <div className="list-header">
             <div className="filters" role="group" aria-label="Show">
               {FILTERS.map(([value, label]) => (

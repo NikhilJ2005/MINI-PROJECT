@@ -55,7 +55,7 @@ function RoleSelector() {
           <button className="role-card role-card-candidate" onClick={() => setUserRole("candidate")}>
             <h2 className="role-card-title">I'm applying</h2>
             <p className="role-card-desc">
-              Check your resume against the job before you send it.
+              See what your resume is missing before you send it.
             </p>
             <ul className="role-card-features">
               <li>See which skills are missing</li>

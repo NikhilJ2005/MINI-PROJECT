@@ -141,10 +141,7 @@ class FeatureEngineer:
         else:
             profile_consistency_score = 0.0
 
-        # Skill rarity: count how many roles require each skill (rare = fewer roles)
-        all_role_skill_counts: Dict[str, int] = {}
-        # We don't have job_roles_data here, so approximate rarity from skills_master
-        # Skills in fewer categories are more specialized/rare
+        # Skill rarity: skills in fewer categories count as more specialized
         skill_cat_count: Dict[str, int] = {}
         if skills_master:
             for cat, cat_skills in skills_master.items():

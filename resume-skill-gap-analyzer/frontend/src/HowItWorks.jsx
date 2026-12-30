@@ -32,7 +32,7 @@ function HowItWorks() {
 
       <h2>What it can&rsquo;t do</h2>
       <p>
-        It can&rsquo;t read scanned pages, it can miss a skill described in an unusual way, and it
+        It can miss a skill described in an unusual way, it can misread a blurry scan, and it
         can&rsquo;t tell whether something is true. It never rejects anyone. A person decides.
       </p>
 

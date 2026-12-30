@@ -15,6 +15,8 @@ export function UserRoleProvider({ children }) {
   const [notice, setNotice] = useState("");
 
   const setUserRole = useCallback((role) => {
+    // Start on that side's first page, not wherever the other side was left.
+    if (window.location.hash) window.location.hash = "";
     localStorage.setItem("userRole", role);
     setNotice("");
     setUserRoleState(role);

@@ -36,7 +36,7 @@ def analyze(responses, monkeypatch):
     async def run():
         analyzer = GitHubAnalyzer()
         analyzer._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        return await analyzer.analyze_github_profile("ana", MASTER, analyze_code=True)
+        return await analyzer.analyze_github_profile("ana", MASTER)
 
     return asyncio.run(run()), paths
 
@@ -114,14 +114,20 @@ def test_storage_is_reported(monkeypatch, tmp_path):
     assert Database().storage == "file"
 
 
-def test_opens_a_database_from_before_logins_and_custom_roles(tmp_path):
+def test_opens_a_database_from_the_first_release(tmp_path):
     path = str(tmp_path / "old.db")
-    db = Database(path)
-    candidate = db.insert_candidate({"name": "Old", "email": "old@example.com"})
-    db.insert_analysis({"candidate_id": candidate, "target_role": "Dev", "match_score": 50})
     with sqlite3.connect(path) as conn:
-        conn.executescript("DROP TABLE custom_roles; DROP TABLE app_settings;")
+        conn.executescript("""
+            CREATE TABLE candidates (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, email TEXT, phone TEXT,
+                education TEXT, github_username TEXT, github_url TEXT, linkedin_url TEXT, resume_text TEXT,
+                resume_filename TEXT, extracted_skills TEXT, created_at REAL NOT NULL);
+            CREATE TABLE analyses (id INTEGER PRIMARY KEY AUTOINCREMENT, candidate_id INTEGER NOT NULL,
+                target_role TEXT NOT NULL, match_score REAL, gap_score REAL, confidence REAL, report_json TEXT,
+                github_skills TEXT, missing_skills TEXT, analyzed_at REAL NOT NULL);
+        """)
     db = Database(path)
-    assert db.get_ranked_candidates("Dev")[0]["name"] == "Old"
+    candidate = db.insert_candidate({"name": "Old"})
+    analysis = db.insert_analysis({"candidate_id": candidate, "target_role": "Dev", "report": {"a": 1}})
+    assert db.get_analysis(analysis)["report_json"] == {"a": 1}
     assert db.get_or_create_setting("k", "first") == "first"
     assert db.get_or_create_setting("k", "second") == "first"
