@@ -43,7 +43,7 @@ People with equal results share a rank.
 |------|--------|-----|
 | Backend | Python, FastAPI | Good libraries for reading PDFs and for ML |
 | Frontend | React 19, Vite | Two sides, recruiter and candidate, loaded separately |
-| Database | SQLite | One file, no server to run, enough for a prototype |
+| Database | PostgreSQL (SQLite on a laptop) | Data survives every deploy, and many people can write at once |
 | Reading files | PyMuPDF, python-docx, spaCy | PDF text, Word text, finding names |
 | ML | scikit-learn: Logistic Regression and Decision Tree | Used on the candidate side only |
 | AI | Groq (gpt-oss), optional | Resume tips, interview questions, learning path |
@@ -85,7 +85,7 @@ It can miss a skill written in an unusual way, it can't read scanned images, and
 No. It only orders them. A person makes every decision.
 
 **What would a real company need next?**
-Real accounts, a larger database such as PostgreSQL, reading scanned resumes, and a fairness check on real hiring data.
+Real accounts, reading scanned resumes, and a fairness check on real hiring data.
 
 ## 8. Main API endpoints
 

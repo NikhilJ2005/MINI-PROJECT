@@ -40,7 +40,7 @@ SkillSync answers one question for small companies and placement cells: **"I got
 - Frontend: Vite + React
 - ML / NLP: spaCy, scikit-learn (Logistic Regression + Decision Tree), HuggingFace dataset integration
 - Optional LLM: Groq (gpt-oss)
-- Persistence: SQLite (local)
+- Persistence: PostgreSQL when hosted, SQLite when running locally
 - Deployment: Docker & docker-compose, Railway
 
 ---
@@ -145,6 +145,7 @@ The app runs without any of these. All settings are listed in `backend/.env.exam
 
 - GITHUB_TOKEN (optional) — GitHub API token increase rate limits for repo analysis
 - GROQ_API_KEY (optional) — enable the AI features
+- DATABASE_URL (needed on Railway) — Postgres address, so data survives a deploy. Without it, SQLite is used
 - CORS_ORIGINS (optional) — extra allowed origins, comma-separated
 
 ---
@@ -180,7 +181,7 @@ The app runs without any of these. All settings are listed in `backend/.env.exam
 
 ## Deployments & hosting
 
-- Railway: `railway.json` deploys frontend and backend as one service. See `resume-skill-gap-analyzer/README.md` for the settings and volume it needs.
+- Railway: `railway.json` deploys frontend and backend as one service. See `resume-skill-gap-analyzer/README.md` for the settings and database it needs.
 - Docker Compose: full local stack for development & testing.
 
 ---

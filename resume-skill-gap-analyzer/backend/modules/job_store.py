@@ -30,10 +30,12 @@ class JobStore:
     def __init__(self, db: Database) -> None:
         self._connect = db._connect
         with self._connect() as conn:
-            conn.executescript("""
+            if conn.is_postgres:
+                conn.execute("SELECT pg_advisory_xact_lock(7205759)")
+            conn.script("""
                 CREATE TABLE IF NOT EXISTS workspaces (
                     id TEXT PRIMARY KEY,
-                    expires_at REAL NOT NULL
+                    expires_at DOUBLE PRECISION NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS jobs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,7 +44,7 @@ class JobStore:
                     description TEXT NOT NULL,
                     skills TEXT NOT NULL,
                     is_sample INTEGER NOT NULL DEFAULT 0,
-                    created_at REAL NOT NULL
+                    created_at DOUBLE PRECISION NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS applicants (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,7 +60,7 @@ class JobStore:
                     match TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'new',
                     notes TEXT NOT NULL DEFAULT '',
-                    created_at REAL NOT NULL
+                    created_at DOUBLE PRECISION NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_jobs_workspace ON jobs(workspace_id);
                 CREATE INDEX IF NOT EXISTS idx_applicants_job ON applicants(job_id);
@@ -70,17 +72,25 @@ class JobStore:
         # Only the hash is stored, so a copy of the database opens nothing.
         return hashlib.sha256(token.encode()).hexdigest()
 
+    @staticmethod
+    def _storage_used(conn) -> int:
+        if conn.is_postgres:
+            return conn.execute(
+                "SELECT COALESCE(SUM(pg_column_size(resume_text) + pg_column_size(match)), 0) AS used FROM applicants"
+            ).fetchone()["used"]
+        page, total, free = (
+            conn.execute(f"PRAGMA {name}").fetchone()[name]
+            for name in ("page_size", "page_count", "freelist_count")
+        )
+        return page * (total - free)
+
     def create_workspace(self) -> Tuple[str, str, float]:
         """Returns (token, workspace_id, expires_at)."""
         token = secrets.token_urlsafe(32)
         workspace_id = self._workspace_id(token)
         expires_at = time.time() + WORKSPACE_DAYS * 86400
         with self._connect() as conn:
-            page, total, free = (
-                conn.execute(f"PRAGMA {name}").fetchone()[0]
-                for name in ("page_size", "page_count", "freelist_count")
-            )
-            if page * (total - free) > MAX_STORAGE_BYTES:
+            if self._storage_used(conn) > MAX_STORAGE_BYTES:
                 raise LimitReached("The demo is full right now. Please try again tomorrow.")
             conn.execute("INSERT INTO workspaces VALUES (?, ?)", (workspace_id, expires_at))
         return token, workspace_id, expires_at
@@ -115,24 +125,24 @@ class JobStore:
         self, workspace_id: str, title: str, description: str, skills: List[Dict], is_sample=False,
     ) -> int:
         with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            conn.lock("workspaces", workspace_id)
             count = conn.execute(
-                "SELECT COUNT(*) FROM jobs WHERE workspace_id = ?", (workspace_id,)
-            ).fetchone()[0]
+                "SELECT COUNT(*) AS n FROM jobs WHERE workspace_id = ?", (workspace_id,)
+            ).fetchone()["n"]
             if count >= MAX_JOBS:
                 raise LimitReached(f"The demo allows {MAX_JOBS} jobs. Delete one to add another.")
-            return conn.execute("""
+            return conn.insert("""
                 INSERT INTO jobs (workspace_id, title, description, skills, is_sample, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
-            """, (workspace_id, title, description, json.dumps(skills), is_sample, time.time())).lastrowid
+            """, (workspace_id, title, description, json.dumps(skills), int(is_sample), time.time()))
 
     def list_jobs(self, workspace_id: str) -> List[Dict]:
         with self._connect() as conn:
             rows = conn.execute("""
                 SELECT j.id, j.title, j.skills, j.is_sample, j.created_at,
                        COUNT(a.id) AS applicant_count,
-                       COALESCE(SUM(a.status = 'shortlist'), 0) AS shortlisted_count,
-                       COALESCE(SUM(a.status = 'new'), 0) AS new_count
+                       COUNT(a.id) FILTER (WHERE a.status = 'shortlist') AS shortlisted_count,
+                       COUNT(a.id) FILTER (WHERE a.status = 'new') AS new_count
                 FROM jobs j LEFT JOIN applicants a ON a.job_id = j.id
                 WHERE j.workspace_id = ? GROUP BY j.id ORDER BY j.id DESC
             """, (workspace_id,)).fetchall()
@@ -149,7 +159,7 @@ class JobStore:
     def update_job(self, job_id: int, title: str, description: str, skills: List[Dict], match) -> None:
         """Save the job and check every resume again. `match` is called with a resume's text."""
         with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            conn.lock("jobs", job_id)
             conn.execute(
                 "UPDATE jobs SET title = ?, description = ?, skills = ? WHERE id = ?",
                 (title, description, json.dumps(skills), job_id),
@@ -181,7 +191,7 @@ class JobStore:
         values = [info.get(f) or "" for f in _CONTACT_FIELDS] + [filename, text, json.dumps(match)]
         columns = (*_CONTACT_FIELDS, "filename", "resume_text", "match")
         with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            conn.lock("jobs", job_id)
             existing = conn.execute("""
                 SELECT id FROM applicants WHERE job_id = ? AND (
                     resume_text = ? OR (email != '' AND lower(email) = lower(?) AND lower(name) = lower(?))
@@ -194,15 +204,15 @@ class JobStore:
                 )
                 return existing["id"], True
             count = conn.execute(
-                "SELECT COUNT(*) FROM applicants WHERE job_id = ?", (job_id,)
-            ).fetchone()[0]
+                "SELECT COUNT(*) AS n FROM applicants WHERE job_id = ?", (job_id,)
+            ).fetchone()["n"]
             if count >= MAX_APPLICANTS:
                 raise LimitReached(f"The demo allows {MAX_APPLICANTS} resumes for each job.")
-            return conn.execute(
+            return conn.insert(
                 f"INSERT INTO applicants (job_id, {', '.join(columns)}, created_at) "
                 f"VALUES ({', '.join('?' * (len(columns) + 2))})",
                 (job_id, *values, time.time()),
-            ).lastrowid, False
+            ), False
 
     def list_applicants(self, job_id: int) -> List[Dict]:
         """Everyone who applied, without the full resume text."""

@@ -19,6 +19,8 @@ loguru
 python-docx
 groq
 openpyxl
+psycopg[binary]
+psycopg-pool
 slowapi
 datasets
 pytest

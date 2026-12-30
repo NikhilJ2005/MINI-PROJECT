@@ -1,31 +1,31 @@
 """
 =============================================================================
- Database Module — SQLite-based Candidate & Analysis Storage
+ Database Module — Candidate & Analysis Storage
 =============================================================================
  Provides persistent storage for:
    - Candidates (name, email, resume text, GitHub URL)
    - Analyses (per-candidate, per-role analysis results)
    - Batch jobs (multi-resume analysis sessions)
 
- Uses SQLite — zero config, single file, handles thousands of candidates.
+ Uses Postgres when DATABASE_URL is set, otherwise a SQLite file. See modules/sql.py.
 =============================================================================
 """
 
 import json
 import os
-import sqlite3
 import time
-from contextlib import contextmanager
 from typing import Dict, List, Optional
 
 from loguru import logger
+
+from modules.sql import Postgres, Sqlite
 
 _LOCAL_DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
 
 def resolve_db_path() -> str:
     """
-    Pick where the database lives.
+    Pick where the SQLite file lives.
 
     DATA_DIR wins, then Railway's attached volume, then the local data folder.
     An unwritable folder falls back to the local one so the site still starts,
@@ -41,47 +41,39 @@ def resolve_db_path() -> str:
             pass
         logger.error(
             f"[Database] Cannot write to {wanted}. Using temporary storage instead: "
-            "DATA WILL BE LOST ON REDEPLOY. On Railway, set RAILWAY_RUN_UID=0."
+            "DATA WILL BE LOST ON REDEPLOY. On Railway, link a Postgres database (DATABASE_URL)."
         )
     return os.path.join(_LOCAL_DATA_DIR, "recruiting.db")
 
 
 class Database:
-    """SQLite database for candidate and analysis persistence."""
+    """Stores candidates and their analyses."""
 
     def __init__(self, db_path: Optional[str] = None) -> None:
-        db_path = db_path or resolve_db_path()
-        self.db_path = db_path
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
-
-        # Run PRAGMAs once at init, not per-connection
-        init_conn = sqlite3.connect(db_path)
-        init_conn.execute("PRAGMA journal_mode=WAL")
-        init_conn.execute("PRAGMA foreign_keys=ON")
-        init_conn.execute("PRAGMA synchronous=NORMAL")
-        init_conn.close()
-
+        url = "" if db_path else os.getenv("DATABASE_URL", "").strip()
+        if url:
+            self._engine, self.storage = Postgres(url), "postgres"
+        else:
+            path = db_path or resolve_db_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            self._engine = Sqlite(path)
+            kept = os.path.dirname(path) != _LOCAL_DATA_DIR
+            self.storage = "file" if kept else "temporary file"
+            if not kept and os.getenv("RAILWAY_ENVIRONMENT_NAME"):
+                logger.error("[Database] Data will be LOST on every deploy. Set DATABASE_URL to keep it.")
+        self._connect = self._engine.connect
         self._init_tables()
-        logger.info(f"[Database] Initialized at {db_path}")
+        logger.info(f"[Database] Ready, using {self.storage}")
 
-    @contextmanager
-    def _connect(self):
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA secure_delete=ON")  # deleted resumes are overwritten, not just unlisted
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    def close(self) -> None:
+        self._engine.close()
 
     def _init_tables(self):
         with self._connect() as conn:
-            conn.executescript("""
+            if conn.is_postgres:
+                # During a deploy, the old and new version can start side by side.
+                conn.execute("SELECT pg_advisory_xact_lock(7205759)")
+            conn.script("""
                 CREATE TABLE IF NOT EXISTS candidates (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT DEFAULT '',
@@ -94,20 +86,22 @@ class Database:
                     resume_text TEXT DEFAULT '',
                     resume_filename TEXT DEFAULT '',
                     extracted_skills TEXT DEFAULT '[]',
-                    created_at REAL NOT NULL
+                    created_at DOUBLE PRECISION NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS analyses (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     candidate_id INTEGER NOT NULL,
                     target_role TEXT NOT NULL,
-                    match_score REAL DEFAULT 0,
-                    gap_score REAL DEFAULT 0,
-                    confidence REAL DEFAULT 0,
+                    match_score DOUBLE PRECISION DEFAULT 0,
+                    gap_score DOUBLE PRECISION DEFAULT 0,
+                    confidence DOUBLE PRECISION DEFAULT 0,
+                    composite_score DOUBLE PRECISION DEFAULT 0,
                     report_json TEXT DEFAULT '{}',
                     github_skills TEXT DEFAULT '[]',
                     missing_skills TEXT DEFAULT '[]',
-                    analyzed_at REAL NOT NULL,
+                    code_quality_json TEXT DEFAULT NULL,
+                    analyzed_at DOUBLE PRECISION NOT NULL,
                     FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
                 );
 
@@ -117,8 +111,8 @@ class Database:
                     total_candidates INTEGER DEFAULT 0,
                     completed INTEGER DEFAULT 0,
                     status TEXT DEFAULT 'pending',
-                    created_at REAL NOT NULL,
-                    completed_at REAL
+                    created_at DOUBLE PRECISION NOT NULL,
+                    completed_at DOUBLE PRECISION
                 );
 
                 CREATE TABLE IF NOT EXISTS batch_results (
@@ -148,23 +142,17 @@ class Database:
                     ON batch_results(analysis_id);
             """)
 
-            # Migration: add composite_score column if missing
-            try:
-                conn.execute("SELECT composite_score FROM analyses LIMIT 1")
-            except sqlite3.OperationalError:
-                conn.execute("ALTER TABLE analyses ADD COLUMN composite_score REAL DEFAULT 0")
-
-            # Index on composite_score (must be after migration that adds the column)
+            if not conn.is_postgres:
+                # Columns added after the first release. Postgres always had them.
+                existing = {c["name"] for c in conn.execute("PRAGMA table_info(analyses)").fetchall()}
+                if "composite_score" not in existing:
+                    conn.execute("ALTER TABLE analyses ADD COLUMN composite_score DOUBLE PRECISION DEFAULT 0")
+                if "code_quality_json" not in existing:
+                    conn.execute("ALTER TABLE analyses ADD COLUMN code_quality_json TEXT DEFAULT NULL")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_analyses_composite ON analyses(composite_score DESC)")
 
-            # Migration: add code_quality_json column if missing
-            try:
-                conn.execute("SELECT code_quality_json FROM analyses LIMIT 1")
-            except sqlite3.OperationalError:
-                conn.execute("ALTER TABLE analyses ADD COLUMN code_quality_json TEXT DEFAULT NULL")
-
             # Code submissions table for code challenge feature
-            conn.execute("""
+            conn.script("""
                 CREATE TABLE IF NOT EXISTS code_submissions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     candidate_id INTEGER,
@@ -173,7 +161,7 @@ class Database:
                     language TEXT DEFAULT '',
                     submitted_code TEXT NOT NULL,
                     code_quality_json TEXT DEFAULT '{}',
-                    submitted_at REAL NOT NULL,
+                    submitted_at DOUBLE PRECISION NOT NULL,
                     FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE,
                     FOREIGN KEY (analysis_id) REFERENCES analyses(id) ON DELETE CASCADE
                 )
@@ -183,7 +171,7 @@ class Database:
                 CREATE TABLE IF NOT EXISTS custom_roles (
                     name TEXT PRIMARY KEY,
                     role_json TEXT NOT NULL,
-                    updated_at REAL NOT NULL
+                    updated_at DOUBLE PRECISION NOT NULL
                 )
             """)
             conn.execute("""
@@ -200,7 +188,8 @@ class Database:
         """Return the stored value, saving `default` first if there is none."""
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)", (key, default)
+                "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                (key, default),
             )
             return conn.execute(
                 "SELECT value FROM app_settings WHERE key = ?", (key,)
@@ -224,7 +213,7 @@ class Database:
     # -----------------------------------------------------------------
     def insert_candidate(self, candidate_data: Dict) -> int:
         with self._connect() as conn:
-            cursor = conn.execute("""
+            new_id = conn.insert("""
                 INSERT INTO candidates
                     (name, email, phone, education, github_username, github_url,
                      linkedin_url, resume_text, resume_filename, extracted_skills, created_at)
@@ -242,7 +231,7 @@ class Database:
                 json.dumps(candidate_data.get("extracted_skills", [])),
                 time.time(),
             ))
-            return cursor.lastrowid
+            return new_id
 
     def get_candidate(self, candidate_id: int) -> Optional[Dict]:
         with self._connect() as conn:
@@ -291,7 +280,7 @@ class Database:
     # -----------------------------------------------------------------
     def insert_analysis(self, analysis_data: Dict) -> int:
         with self._connect() as conn:
-            cursor = conn.execute("""
+            new_id = conn.insert("""
                 INSERT INTO analyses
                     (candidate_id, target_role, match_score, gap_score,
                      confidence, composite_score, report_json, github_skills, missing_skills, analyzed_at)
@@ -308,7 +297,7 @@ class Database:
                 json.dumps(analysis_data.get("missing_skills", [])),
                 time.time(),
             ))
-            return cursor.lastrowid
+            return new_id
 
     def get_analyses_for_candidate(self, candidate_id: int) -> List[Dict]:
         with self._connect() as conn:
@@ -341,6 +330,13 @@ class Database:
     # -----------------------------------------------------------------
     #  Ranking — Get top candidates for a role
     # -----------------------------------------------------------------
+    @staticmethod
+    def _score_basis(conn) -> str:
+        """SQL for one field inside the saved report."""
+        if conn.is_postgres:
+            return "a.report_json::json #>> '{executive_summary,score_basis}'"
+        return "json_extract(a.report_json, '$.executive_summary.score_basis')"
+
     def get_ranked_candidates(
         self, target_role: str, limit: int = 50
     ) -> List[Dict]:
@@ -351,7 +347,7 @@ class Database:
         treated as one person here.
         """
         with self._connect() as conn:
-            rows = conn.execute("""
+            rows = conn.execute(f"""
                 WITH latest AS (
                     SELECT a.id, ROW_NUMBER() OVER (
                         PARTITION BY COALESCE(NULLIF(LOWER(TRIM(c.email)), ''), '#' || c.id)
@@ -377,7 +373,7 @@ class Database:
                     a.composite_score,
                     a.github_skills,
                     a.missing_skills,
-                    json_extract(a.report_json, '$.executive_summary.score_basis') as score_basis,
+                    {self._score_basis(conn)} as score_basis,
                     a.analyzed_at
                 FROM latest
                 JOIN analyses a ON a.id = latest.id
@@ -405,11 +401,11 @@ class Database:
     # -----------------------------------------------------------------
     def create_batch_job(self, target_role: str, total: int) -> int:
         with self._connect() as conn:
-            cursor = conn.execute("""
+            new_id = conn.insert("""
                 INSERT INTO batch_jobs (target_role, total_candidates, status, created_at)
                 VALUES (?, ?, 'processing', ?)
             """, (target_role, total, time.time()))
-            return cursor.lastrowid
+            return new_id
 
     def add_batch_result(
         self, batch_id: int, candidate_id: int, analysis_id: int, rank: int
@@ -440,14 +436,14 @@ class Database:
                 return None
             job = dict(row)
 
-            results = conn.execute("""
+            results = conn.execute(f"""
                 SELECT
                     br.rank,
                     c.id as candidate_id, c.name, c.email, c.github_username,
                     c.resume_filename as filename, c.extracted_skills,
                     a.id as analysis_id, a.match_score, a.gap_score, a.confidence,
                     a.composite_score, a.github_skills, a.missing_skills,
-                    json_extract(a.report_json, '$.executive_summary.score_basis') as score_basis
+                    {self._score_basis(conn)} as score_basis
                 FROM batch_results br
                 JOIN candidates c ON c.id = br.candidate_id
                 JOIN analyses a ON a.id = br.analysis_id
@@ -485,7 +481,7 @@ class Database:
                 FROM candidates c
                 LEFT JOIN analyses a ON a.candidate_id = c.id AND a.target_role = ?
                 WHERE c.id IN ({placeholders})
-                ORDER BY a.match_score DESC
+                ORDER BY a.match_score DESC NULLS LAST
             """, [target_role] + candidate_ids).fetchall()
 
             results = []
@@ -551,7 +547,7 @@ class Database:
         ids = []
         with self._connect() as conn:
             for c in candidates:
-                cursor = conn.execute("""
+                new_id = conn.insert("""
                     INSERT INTO candidates
                         (name, email, phone, education, github_username, github_url,
                          linkedin_url, resume_text, resume_filename, extracted_skills, created_at)
@@ -563,7 +559,7 @@ class Database:
                     c.get("resume_text", ""), c.get("resume_filename", ""),
                     json.dumps(c.get("extracted_skills", [])), time.time(),
                 ))
-                ids.append(cursor.lastrowid)
+                ids.append(new_id)
         return ids
 
     def insert_analysis_batch(self, analyses: List[Dict]) -> List[int]:
@@ -571,7 +567,7 @@ class Database:
         ids = []
         with self._connect() as conn:
             for a in analyses:
-                cursor = conn.execute("""
+                new_id = conn.insert("""
                     INSERT INTO analyses
                         (candidate_id, target_role, match_score, gap_score,
                          confidence, composite_score, report_json, github_skills, missing_skills, analyzed_at)
@@ -584,7 +580,7 @@ class Database:
                     json.dumps(a.get("github_skills", [])),
                     json.dumps(a.get("missing_skills", [])), time.time(),
                 ))
-                ids.append(cursor.lastrowid)
+                ids.append(new_id)
         return ids
 
     # -----------------------------------------------------------------
@@ -592,7 +588,7 @@ class Database:
     # -----------------------------------------------------------------
     def insert_code_submission(self, submission_data: Dict) -> int:
         with self._connect() as conn:
-            cursor = conn.execute("""
+            new_id = conn.insert("""
                 INSERT INTO code_submissions
                     (candidate_id, analysis_id, challenge_id, language,
                      submitted_code, code_quality_json, submitted_at)
@@ -606,7 +602,7 @@ class Database:
                 json.dumps(submission_data.get("code_quality", {})),
                 time.time(),
             ))
-            return cursor.lastrowid
+            return new_id
 
     def get_code_submissions_for_candidate(self, candidate_id: int) -> List[Dict]:
         with self._connect() as conn:
