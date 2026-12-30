@@ -25,6 +25,7 @@ import re
 import secrets
 import textwrap
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Dict, List, Optional
 
@@ -33,7 +34,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -46,9 +47,10 @@ from modules.auth import AuthService
 from modules.config import UNSAFE_CODE_RUNNER_ENABLED
 from modules.job_store import WORKSPACE_DAYS, JobStore
 from modules.resume_parser import (
-    ResumeParser, compile_skill_patterns, find_skills, set_compiled_patterns,
+    ResumeParser, compile_skill_patterns, find_skills, hide_contact_details, set_compiled_patterns,
     set_flat_skills, set_skill_aliases,
 )
+from modules.resume_match import match_resume
 from modules.github_analyzer import GitHubAnalyzer
 from modules.feature_engineering import FeatureEngineer
 from modules.ml_model import SkillGapMLModel
@@ -77,7 +79,7 @@ from modules.web_search import (
     enrich_learning_path,
 )
 from data.dataset_loader import DatasetLoader
-from jobs_api import create_jobs_router
+from jobs_api import create_jobs_router, read_job_description
 
 # ---------------------------------------------------------------------------
 #  Load Environment Variables
@@ -352,16 +354,11 @@ class LoginRequest(BaseModel):
     password: str = Field(max_length=500)
 
 
-class CustomRole(BaseModel):
-    required_skills: List[str] = Field(max_length=200)
-    nice_to_have: List[str] = Field(default=[], max_length=200)
-
-
 class TextAnalyzeRequest(BaseModel):
     resume_text: str = Field(max_length=500_000)
     github_username: str = Field(default="", max_length=39)
-    target_role: str = Field(max_length=200)
-    custom_role: str = Field(default="", max_length=20_000)
+    target_role: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=20_000)
 
 
 class CompareRequest(BaseModel):
@@ -459,6 +456,17 @@ def _build_report(
     for_recruiter: bool,
 ) -> Dict:
     """Score the candidate and build the report. Blocking: call it from a thread."""
+    # The same check recruiters see, with the resume line behind each skill. For this
+    # job's skills it has the last word, so both sides of the app always agree.
+    required, nice = role_data.get("required_skills") or [], role_data.get("nice_to_have") or []
+    match = match_resume(
+        resume_text,
+        [{"name": s, "must_have": True} for s in required]
+        + [{"name": s, "must_have": False} for s in nice],
+    )
+    found = {s["skill"] for s in match["must_have"] + match["nice_to_have"] if s["found"]}
+    claimed_skills = sorted((set(claimed_skills) - set(required) - set(nice)) | found)
+
     # Feature engineering
     skill_matrix = state.feature_engineer.create_skill_matrix(
         claimed_skills,
@@ -502,6 +510,8 @@ def _build_report(
         github_insights_data=github_result,
     )
 
+    report["match"] = match
+
     # Add personal info and GitHub deep insights to report
     if personal_info:
         report["candidate_info"] = personal_info
@@ -515,50 +525,43 @@ def _build_report(
 
     # --- Groq LLM-powered enhancements (optional, runs only if GROQ_API_KEY is set) ---
     if groq_available():
+        ai_text = hide_contact_details(resume_text)
         try:
-            # AI Resume Coach feedback
-            ai_feedback = generate_ai_feedback(
-                resume_text=resume_text,
-                target_role=target_role,
-                missing_skills=analysis["missing_required"],
-                strengths=analysis["strengths"],
-                match_score=analysis["match_score"],
-            )
-            if ai_feedback:
-                report["ai_feedback"] = ai_feedback
-
-            # AI Interview Questions
-            ai_questions = generate_interview_questions(
-                target_role=target_role,
-                claimed_skills=claimed_skills,
-                missing_skills=analysis["missing_required"],
-                claims_not_proven=analysis.get("claims_not_proven", []),
-            )
-            if ai_questions:
-                report["ai_interview_questions"] = ai_questions
-
-            # AI Learning Path
-            all_candidate_skills = list(set(claimed_skills) | set(demonstrated_skills))
-            ai_learning_path = generate_learning_path(
-                target_role=target_role,
-                missing_skills=analysis["missing_required"] + analysis.get("missing_nice_to_have", []),
-                current_skills=all_candidate_skills,
-            )
-            if ai_learning_path:
-                # Enrich with real URLs from Serper if available
-                if serper_available():
-                    try:
-                        ai_learning_path = enrich_learning_path(ai_learning_path)
-                    except Exception as e:
-                        logger.warning(f"[WebSearch] Failed to enrich learning path: {e}")
-                report["ai_learning_path"] = ai_learning_path
-                report.pop("learning_path", None)  # AI version supersedes static version
+            # Three separate questions for the AI, asked at the same time to save waiting.
+            with ThreadPoolExecutor(3) as pool:
+                coach = pool.submit(
+                    generate_ai_feedback, resume_text=ai_text, target_role=target_role,
+                    missing_skills=match["missing"], strengths=sorted(found),
+                    match_score=analysis["match_score"],
+                )
+                questions = pool.submit(
+                    generate_interview_questions, target_role=target_role,
+                    claimed_skills=claimed_skills, missing_skills=match["missing"],
+                    claims_not_proven=analysis.get("claims_not_proven", []),
+                )
+                learning = pool.submit(
+                    generate_learning_path, target_role=target_role,
+                    missing_skills=analysis["missing_required"] + analysis.get("missing_nice_to_have", []),
+                    current_skills=claimed_skills,
+                )
+            for key, task in (("ai_feedback", coach), ("ai_interview_questions", questions),
+                              ("ai_learning_path", learning)):
+                try:
+                    if task.result():
+                        report[key] = task.result()
+                except Exception as e:
+                    logger.warning(f"[GroqLLM] {key} failed (non-critical): {e}")
+            if report.get("ai_learning_path") and serper_available():
+                try:
+                    report["ai_learning_path"] = enrich_learning_path(report["ai_learning_path"])
+                except Exception as e:
+                    logger.warning(f"[WebSearch] Failed to enrich learning path: {e}")
 
             if for_recruiter:  # candidates never see these, so don't spend AI quota on them
                 candidate_name = (personal_info or {}).get("name", filename or "Candidate")
                 ai_summary = generate_candidate_summary(
                     candidate_name=candidate_name,
-                    resume_text=resume_text,
+                    resume_text=ai_text,
                     target_role=target_role,
                     match_score=analysis["match_score"],
                     strengths=analysis["strengths"],
@@ -571,7 +574,7 @@ def _build_report(
                 # AI Skill Credibility Assessment (validates resume-only claims)
                 if analysis["claims_not_proven"]:
                     ai_credibility = generate_skill_credibility_assessment(
-                        resume_text=resume_text,
+                        resume_text=ai_text,
                         claimed_skills=claimed_skills,
                         demonstrated_skills=demonstrated_skills,
                         claims_not_proven=analysis["claims_not_proven"],
@@ -634,29 +637,25 @@ def _save_analysis(
     return candidate_id, analysis_id
 
 
-def _role_for_request(target_role: str, custom_role: str) -> Dict:
+def _job_for_request(target_role: str, description: str) -> tuple:
     """
-    Find the role to score against.
-
-    Candidates can send a role they made with the JD parser. It is used for this
-    one analysis and not saved, so visitors can't fill the shared list with junk.
+    Find the job to check against: a pasted job description, or one of the listed
+    roles. Returns (title, role_data).
     """
+    if description.strip():
+        job = read_job_description(description)
+        must = [s["name"] for s in job["skills"] if s["must_have"]]
+        nice = [s["name"] for s in job["skills"] if not s["must_have"]]
+        if not must and not nice:
+            raise HTTPException(
+                422, "We found no skills in that job description. Paste the part that lists what they want.")
+        return (target_role.strip() or job["title"] or "This job"), {
+            # When everything is worded as optional, treat it all as what they want.
+            "required_skills": must or nice, "nice_to_have": nice if must else [],
+        }
     if target_role in state.job_roles_data:
-        return state.job_roles_data[target_role]
-    if not custom_role:
-        raise HTTPException(400, f"Unknown role: '{target_role}'.")
-    try:
-        role = CustomRole.model_validate_json(custom_role)
-    except ValidationError:
-        raise HTTPException(400, "That custom role is not valid. Parse the job description again.")
-    known = {s for skills in state.skills_master.values() for s in skills}
-    required = [s for s in dict.fromkeys(role.required_skills) if s in known]
-    if not required or not target_role.strip():
-        raise HTTPException(400, "That custom role has no recognised required skills.")
-    return {
-        "required_skills": required,
-        "nice_to_have": [s for s in dict.fromkeys(role.nice_to_have) if s in known],
-    }
+        return target_role, state.job_roles_data[target_role]
+    raise HTTPException(400, "Paste a job description, or choose a role from the list.")
 
 
 async def _analyze_and_save(
@@ -719,6 +718,18 @@ async def check_session():
     return {"role": "recruiter"}
 
 
+@app.get("/how-it-works")
+def how_it_works():
+    """What the ML models are and how they were tested, for the page that explains the app."""
+    summary = state.ml_model.get_model_summary()
+    keep = ("lr_accuracy", "dt_accuracy", "training_explanation", "ensemble_explanation")
+    importance = summary["feature_importance"].get("dt_importance") or {}
+    return {
+        **{k: summary[k] for k in keep},
+        "top_features": sorted(importance.items(), key=lambda kv: -kv[1])[:5],
+    }
+
+
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Health Check
 # ---------------------------------------------------------------------------
@@ -750,6 +761,7 @@ async def app_info():
             "Job matching with ML-based scoring",
             "GitHub profile analysis for demonstrated skills",
             "Jobs with ranked applicants and the resume line behind each skill",
+            "Side-by-side comparison and interview questions for the shortlist",
             "LLM-powered AI feedback and interview questions",
             "AI-generated learning paths for skill improvement",
             "Data kept in Postgres, or SQLite when running locally",
@@ -767,7 +779,7 @@ async def app_info():
             {"path": "/analyze-text",    "method": "POST", "description": "Analyze a single resume (raw text)"},
             {"path": "/demo/recruiter",  "method": "POST", "description": "Open a private demo workspace"},
             {"path": "/jobs",            "method": "GET",  "description": "Jobs in your workspace"},
-            {"path": "/parse-job-description", "method": "POST", "description": "Extract skills from a job description"},
+            {"path": "/how-it-works",    "method": "GET",  "description": "About the ML models"},
             {"path": "/candidates",      "method": "GET",  "description": "List all stored candidates"},
             {"path": "/compare",         "method": "POST", "description": "Side-by-side candidate comparison"},
             {"path": "/rankings/{role}", "method": "GET",  "description": "Ranked candidate leaderboard"},
@@ -825,8 +837,8 @@ async def analyze(
     request: Request,
     resume_file: UploadFile = File(...),
     github_username: str = Form("", max_length=39),
-    target_role: str = Form(..., max_length=200),
-    custom_role: str = Form("", max_length=20_000),
+    target_role: str = Form("", max_length=200),
+    description: str = Form("", max_length=20_000),
     recruiter: bool = Depends(is_recruiter),
 ):
     logger.info(f"ANALYSIS | File: {resume_file.filename} | "
@@ -836,7 +848,7 @@ async def analyze(
     if not filename.lower().endswith((".pdf", ".txt", ".docx")):
         raise HTTPException(400, "Unsupported file type. Upload .pdf, .docx, or .txt.")
 
-    role_data = _role_for_request(target_role, custom_role)
+    target_role, role_data = await asyncio.to_thread(_job_for_request, target_role, description)
 
     # Parse resume (with size limit)
     file_bytes = await resume_file.read()
@@ -883,7 +895,8 @@ async def analyze_text(
 ):
     logger.info(f"TEXT ANALYSIS | GitHub: {body.github_username} | Role: {body.target_role}")
 
-    role_data = _role_for_request(body.target_role, body.custom_role)
+    target_role, role_data = await asyncio.to_thread(
+        _job_for_request, body.target_role, body.description)
     if not body.resume_text.strip():
         raise HTTPException(400, "Resume text cannot be empty.")
 
@@ -897,7 +910,7 @@ async def analyze_text(
     return await _analyze_and_save(
         body.resume_text, claimed_skills, personal_info,
         body.github_username or personal_info.get("github_username", ""),
-        body.target_role, "", role_data, recruiter,
+        target_role, "", role_data, recruiter,
     )
 
 
@@ -1173,15 +1186,10 @@ def compare_candidates(request: Request, body: CompareRequest):
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Parse Job Description
 # ---------------------------------------------------------------------------
-@app.post("/parse-job-description")
+@app.post("/parse-job-description", dependencies=[Depends(require_recruiter)])
 @limiter.limit("10/minute")
-def parse_job_description(
-    request: Request, body: JobDescriptionRequest, recruiter: bool = Depends(is_recruiter),
-):
-    """
-    Parse a job description text to auto-extract required skills.
-    Recruiters' roles are saved for everyone. Candidates keep theirs in the browser.
-    """
+def parse_job_description(request: Request, body: JobDescriptionRequest):
+    """Extract skills from a job description and add it to the shared list of roles."""
     if not body.description.strip():
         raise HTTPException(400, "Job description cannot be empty.")
 
@@ -1230,7 +1238,7 @@ def parse_job_description(
         except Exception as e:
             logger.warning(f"[GroqLLM] JD parsing enhancement failed: {e}")
 
-    saved = recruiter and bool(required_skills)
+    saved = bool(required_skills)
     if saved:
         role = {"required_skills": required_skills, "nice_to_have": nice_to_have}
         state.db.save_custom_role(role_name, role)
@@ -1562,6 +1570,18 @@ async def get_dataset_status():
 # ---------------------------------------------------------------------------
 #  ENDPOINT: Export Candidate Report as PDF (server-side generation)
 # ---------------------------------------------------------------------------
+def report_match(report: Dict) -> Dict:
+    """The skill check inside a report. Reports from before version 2 have no proof lines."""
+    if report.get("match"):
+        return report["match"]
+    old = report.get("skill_breakdown") or {}
+    return {
+        new: [{"skill": s.get("skill", "?"), "found": bool(s.get("in_resume")), "from_work": False, "line": ""}
+              for s in old.get(key) or []]
+        for new, key in (("must_have", "required_analysis"), ("nice_to_have", "nice_to_have_analysis"))
+    }
+
+
 @app.get("/export/pdf/{analysis_id}")
 def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analysis_access)):
     """
@@ -1594,7 +1614,7 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
             nonlocal page, y
             font = "helv" if not bold else "hebo"
             # Built-in PDF fonts only cover basic Latin characters.
-            text = str(text).replace("—", "-").replace("’", "'")
+            text = str(text).translate(str.maketrans({"—": "-", "–": "-", "’": "'", "‘": "'", "“": '"', "”": '"', "…": "..."}))
             indent = " " * (len(text) - len(text.lstrip()))
             average_width = fitz.get_text_length("abcdefghij nopqrst", fontname=font, fontsize=fontsize) / 18
             lines = [
@@ -1625,9 +1645,9 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
             y += 12
 
         # --- Title ---
-        write_text("SKILL GAP ANALYSIS REPORT", fontsize=18, bold=True, color=(0.1, 0.2, 0.5))
+        write_text("RESUME CHECK", fontsize=18, bold=True, color=(0.1, 0.2, 0.5))
         y += 5
-        write_text(f"Target Role: {report.get('target_role', 'N/A')}", fontsize=12, bold=True)
+        write_text(f"Job: {report.get('target_role', 'N/A')}", fontsize=12, bold=True)
         y += 3
 
         # --- Candidate Info ---
@@ -1645,14 +1665,13 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
 
         # --- Executive Summary ---
         es = report.get("executive_summary", {})
-        write_text("EXECUTIVE SUMMARY", fontsize=13, bold=True, color=(0.1, 0.2, 0.5))
+        write_text("SUMMARY", fontsize=13, bold=True, color=(0.1, 0.2, 0.5))
         y += 3
         write_text(f"Match Score: {es.get('match_score', 0):.1f}% ({es.get('match_label', '')})", fontsize=11, bold=True)
         for warning in report.get("warnings") or []:
             write_text(f"Note: {warning}", fontsize=9, color=(0.6, 0.4, 0))
         write_text(f"Resume Skills: {es.get('total_resume_skills', 0)}  |  GitHub Skills: {es.get('total_github_skills', 0)}", fontsize=10)
-        write_text(f"Missing Critical Skills: {es.get('missing_critical_skills', 0)}", fontsize=10)
-        write_text(f"Confidence: {es.get('confidence_score', 0):.1f}% — {es.get('confidence_rating', '')}", fontsize=10)
+        write_text(f"Missing must-have skills: {es.get('missing_critical_skills', 0)}", fontsize=10)
         y += 5
 
         # --- AI Candidate Summary (if available) ---
@@ -1675,19 +1694,19 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
         write_text("SKILL BREAKDOWN", fontsize=13, bold=True, color=(0.1, 0.2, 0.5))
         y += 3
 
-        sb = report.get("skill_breakdown", {})
-        for skill_data in (sb.get("required_analysis") or []):
-            status = skill_data.get("status", "missing")
-            symbol = {"strong": "[OK]", "claimed_only": "[RESUME]", "demonstrated_only": "[GITHUB]", "missing": "[MISSING]"}.get(status, "[?]")
-            color = {"strong": (0, 0.5, 0), "claimed_only": (0.7, 0.5, 0), "demonstrated_only": (0, 0.4, 0.7), "missing": (0.8, 0, 0)}.get(status, (0, 0, 0))
-            write_text(f"  {symbol} {skill_data.get('skill', '?')} — {status}", fontsize=9, color=color)
-
-        y += 5
-        if sb.get("nice_to_have_analysis"):
-            write_text("Nice-to-Have Skills:", fontsize=10, bold=True)
-            for skill_data in sb["nice_to_have_analysis"]:
-                status = skill_data.get("status", "missing")
-                write_text(f"  {skill_data.get('skill', '?')} — {status}", fontsize=9)
+        match = report_match(report)
+        for title, key in (("Must-have", "must_have"), ("Nice-to-have", "nice_to_have")):
+            if match[key]:
+                write_text(title, fontsize=10, bold=True)
+            for skill in match[key]:
+                label, color = (
+                    ("Not found", (0.8, 0, 0)) if not skill["found"]
+                    else ("Used in a job or project", (0, 0.5, 0)) if skill["from_work"]
+                    else ("Only mentioned", (0.6, 0.4, 0))
+                )
+                write_text(f"  {skill['skill']}: {label}", fontsize=9, color=color)
+                if skill["line"]:
+                    write_text(f"    \"{skill['line']}\"", fontsize=8, color=(0.3, 0.3, 0.3))
             y += 5
 
         # --- Recommendations ---
@@ -1713,20 +1732,6 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
                 write_text(f"  [{lp.get('priority', '')}] {lp.get('skill', '')}{meta}", fontsize=9, color=priority_color)
                 if lp.get("suggested_path"):
                     write_text(f"    {lp['suggested_path']}", fontsize=8, color=(0.3, 0.3, 0.3))
-            y += 5
-
-        # --- ML Insights ---
-        ml = report.get("ml_insights") or {}
-        if ml.get("lr_accuracy") is not None:
-            write_separator()
-            write_text("ML MODEL INSIGHTS", fontsize=13, bold=True, color=(0.1, 0.2, 0.5))
-            y += 3
-            write_text(f"Logistic Regression Accuracy: {ml.get('lr_accuracy', 0)}%", fontsize=10)
-            write_text(f"Decision Tree Accuracy: {ml.get('dt_accuracy', 0)}%", fontsize=10)
-            if ml.get("ensemble_explanation"):
-                write_text(f"Ensemble: {ml['ensemble_explanation']}", fontsize=9)
-            if ml.get("model_explanation"):
-                write_text(f"How it works: {ml['model_explanation']}", fontsize=9)
             y += 5
 
         # --- Skill Credibility (if available) ---
@@ -1830,7 +1835,7 @@ def export_pdf_report(analysis_id: int, recruiter: bool = Depends(require_analys
         generated_at = report.get("generated_at", "")
         if generated_at:
             write_text(f"Generated: {generated_at}", fontsize=8, color=(0.5, 0.5, 0.5))
-        write_text("Generated by Automated Recruiting Platform", fontsize=8, color=(0.5, 0.5, 0.5))
+        write_text("Generated by SkillSync", fontsize=8, color=(0.5, 0.5, 0.5))
 
         # Save to buffer
         buf = io.BytesIO()

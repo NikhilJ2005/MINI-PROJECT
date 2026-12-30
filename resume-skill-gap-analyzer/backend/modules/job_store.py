@@ -24,7 +24,7 @@ _INSERT_APPLICANT = (
     f"INSERT INTO applicants (job_id, {', '.join(_APPLICANT_COLUMNS)}, created_at) "
     f"VALUES ({', '.join('?' * (len(_APPLICANT_COLUMNS) + 2))})"
 )
-_SUMMARY_COLUMNS = ("id", *_CONTACT_FIELDS, "filename", "match", "status", "notes", "created_at")
+_SUMMARY_COLUMNS = ("id", *_CONTACT_FIELDS, "filename", "match", "status", "notes", "questions", "created_at")
 
 
 class LimitReached(Exception):
@@ -70,6 +70,7 @@ class JobStore:
                 CREATE INDEX IF NOT EXISTS idx_jobs_workspace ON jobs(workspace_id);
                 CREATE INDEX IF NOT EXISTS idx_applicants_job ON applicants(job_id);
             """)
+            conn.add_column("applicants", "questions", "TEXT NOT NULL DEFAULT ''")
 
     # ----------------------------------------------------------- workspaces
     @staticmethod
@@ -180,7 +181,7 @@ class JobStore:
             for row in conn.execute(
                 "SELECT id, resume_text FROM applicants WHERE job_id = ?", (job_id,)
             ).fetchall():
-                conn.execute("UPDATE applicants SET match = ? WHERE id = ?",
+                conn.execute("UPDATE applicants SET match = ?, questions = '' WHERE id = ?",
                              (json.dumps(match(row["resume_text"])), row["id"]))
 
     def delete_job(self, job_id: int) -> None:
@@ -192,6 +193,7 @@ class JobStore:
     def _applicant(row) -> Dict:
         applicant = dict(row)
         applicant["match"] = json.loads(applicant["match"])
+        applicant["questions"] = json.loads(applicant["questions"] or "null")
         return applicant
 
     @staticmethod
@@ -203,7 +205,8 @@ class JobStore:
         Add an applicant. Returns (id, updated).
 
         A newer resume from the same person (same name and email, or the very same
-        text) replaces the old one and keeps the recruiter's decision and notes.
+        text) replaces the old one and keeps the recruiter's decision and notes. Interview
+        questions were about the old resume, so they are cleared.
         """
         values = self._applicant_values(info, filename, text, match)
         with self._connect() as conn:
@@ -215,7 +218,7 @@ class JobStore:
             """, (job_id, text, info.get("email") or "", info.get("name") or "")).fetchone()
             if existing:
                 conn.execute(
-                    f"UPDATE applicants SET {', '.join(f'{c} = ?' for c in _APPLICANT_COLUMNS)} WHERE id = ?",
+                    f"UPDATE applicants SET {', '.join(f'{c} = ?' for c in _APPLICANT_COLUMNS)}, questions = '' WHERE id = ?",
                     (*values, existing["id"]),
                 )
                 return existing["id"], True
@@ -233,6 +236,19 @@ class JobStore:
                 f"SELECT {', '.join(_SUMMARY_COLUMNS)} FROM applicants WHERE job_id = ?", (job_id,)
             ).fetchall()
             return [self._applicant(r) for r in rows]
+
+    def get_applicant(self, job_id: int, applicant_id: int) -> Optional[Dict]:
+        with self._single() as conn:
+            row = conn.execute(
+                f"SELECT {', '.join(_SUMMARY_COLUMNS)} FROM applicants WHERE id = ? AND job_id = ?",
+                (applicant_id, job_id),
+            ).fetchone()
+            return self._applicant(row) if row else None
+
+    def save_questions(self, job_id: int, applicant_id: int, questions: Dict) -> None:
+        with self._single() as conn:
+            conn.execute("UPDATE applicants SET questions = ? WHERE id = ? AND job_id = ?",
+                         (json.dumps(questions), applicant_id, job_id))
 
     def get_resume_text(self, job_id: int, applicant_id: int) -> Optional[str]:
         with self._single() as conn:

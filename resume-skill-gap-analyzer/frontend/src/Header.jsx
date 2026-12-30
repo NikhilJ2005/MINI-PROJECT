@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useUserRole } from "./UserRoleContext";
 import "./cssFile/Header.css";
 
-function Header({ children }) {
+function Header() {
   const { userRole, switchRole } = useUserRole();
   const [dark, setDark] = useState(() => localStorage.getItem("theme") === "dark");
 
@@ -32,6 +32,7 @@ function Header({ children }) {
           </div>
           <div className="header-controls">
             <span className={`role-badge role-badge-${userRole}`}>Demo {userRole}</span>
+            <a className="switch-role-btn" href="#/how-it-works">How it works</a>
             <button className="switch-role-btn" onClick={switchRole}>Switch</button>
             <button
               className="theme-toggle-btn"
@@ -44,7 +45,6 @@ function Header({ children }) {
           </div>
         </div>
       </div>
-      {children}
     </header>
   );
 }

@@ -41,6 +41,12 @@ class SqliteConnection:
     def script(self, sql: str) -> None:
         self._raw.executescript(sql)
 
+    def add_column(self, table: str, column: str, definition: str) -> None:
+        """Add a column to a table made by an older version of the app."""
+        existing = {c["name"] for c in self.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in existing:
+            self.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
     def lock(self, table: str, row_id) -> None:
         """Until this transaction ends, let no one else change what belongs to this row."""
         self._raw.execute("BEGIN IMMEDIATE")
@@ -69,6 +75,9 @@ class PostgresConnection:
     def script(self, sql: str) -> None:
         self._raw.execute(sql.replace(
             "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"))
+
+    def add_column(self, table: str, column: str, definition: str) -> None:
+        self.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}")
 
     def lock(self, table: str, row_id) -> None:
         self.execute(f"SELECT 1 FROM {table} WHERE id = ? FOR UPDATE", (row_id,))

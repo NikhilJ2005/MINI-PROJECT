@@ -142,13 +142,9 @@ class Database:
                     ON batch_results(analysis_id);
             """)
 
-            if not conn.is_postgres:
-                # Columns added after the first release. Postgres always had them.
-                existing = {c["name"] for c in conn.execute("PRAGMA table_info(analyses)").fetchall()}
-                if "composite_score" not in existing:
-                    conn.execute("ALTER TABLE analyses ADD COLUMN composite_score DOUBLE PRECISION DEFAULT 0")
-                if "code_quality_json" not in existing:
-                    conn.execute("ALTER TABLE analyses ADD COLUMN code_quality_json TEXT DEFAULT NULL")
+            # Columns added after the first release.
+            conn.add_column("analyses", "composite_score", "DOUBLE PRECISION DEFAULT 0")
+            conn.add_column("analyses", "code_quality_json", "TEXT DEFAULT NULL")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_analyses_composite ON analyses(composite_score DESC)")
 
             # Code submissions table for code challenge feature

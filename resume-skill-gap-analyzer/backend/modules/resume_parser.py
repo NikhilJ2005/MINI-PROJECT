@@ -210,6 +210,17 @@ def get_flat_skills() -> List[str]:
     return _all_skills_flat
 
 
+_EMAIL_OR_LINK = re.compile(
+    r"\S+@\S+|(?:https?://|www\.)\S+|\b[\w.-]+\.(?:com|in|io|org|net|dev|app|me|co)/\S*", re.IGNORECASE)
+# Ten or more digits, so that "2023 - 2026" stays.
+_PHONE_NUMBER = re.compile(r"\+?\(?\d(?:[ ().-]{0,3}\d){9,}")
+
+
+def hide_contact_details(text: str) -> str:
+    """Remove emails, links and phone numbers before text goes to an outside AI service."""
+    return _PHONE_NUMBER.sub("[removed]", _EMAIL_OR_LINK.sub("[removed]", text))
+
+
 MAX_UNPACKED_DOCX = 100 * 1024 * 1024
 
 

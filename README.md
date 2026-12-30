@@ -14,7 +14,8 @@ SkillSync answers one question for small companies and placement cells: **"I got
 - Open the site and click **Continue as Demo Recruiter**. There is no email or password.
 - The sample job already has made-up applicants. Open one to see the proof behind their rank.
 - Create your own job by pasting a job description, then drop in resumes (PDF, Word, text or ZIP).
-- Shortlist people and download the list as an Excel file.
+- Compare people, shortlist them, get interview questions and download an Excel file.
+- Or continue as a Demo Candidate to check one resume against a job description.
 - Each visitor's data is private to their browser and deleted after 7 days.
 
 ---
@@ -28,7 +29,7 @@ SkillSync answers one question for small companies and placement cells: **"I got
 - ML ensemble: Logistic Regression + Decision Tree for skill prediction & confidence
 - Optional LLM (Groq) for advanced extraction, personalized coaching, and question generation
 - Up to 50 resumes at a time, ranked with proof, with Excel export
-- PDF/CSV export of a candidate's own report
+- PDF of a candidate's own result
 - Docker-ready, with a Railway setup
 
 ---
@@ -90,7 +91,7 @@ SkillSync answers one question for small companies and placement cells: **"I got
    - Featurizes inputs and runs ensemble ML models for per-skill probability
    - Computes gap analysis and generates reports
    - If GROQ_API_KEY is present, invokes LLM augmentation for coaching and interview prep
-4. Results are returned to the frontend for visualization (radar charts, tables, reports).
+4. Results are returned to the frontend for visualization (ranked lists, proof, comparison).
 
 ---
 

@@ -1,9 +1,8 @@
 // What this browser remembers: the recruiter's demo workspace, and a candidate's
-// own analyses and custom roles. Nothing here is shared with other visitors.
+// own checks. Nothing here is shared with other visitors.
 
 const WORKSPACE_KEY = "workspaceToken";
-const ANALYSES_KEY = "myAnalyses";
-const ROLES_KEY = "myRoles";
+const CHECKS_KEY = "myChecks";
 export const SIGNED_OUT_EVENT = "workspace-ended";
 
 function read(key, fallback) {
@@ -23,23 +22,20 @@ export function endWorkspace(message = "") {
   window.dispatchEvent(new CustomEvent(SIGNED_OUT_EVENT, { detail: message }));
 }
 
-export const getMyAnalyses = () => read(ANALYSES_KEY, []);
+const WEEK = 7 * 86400; // the server deletes them after this long
 
-export function rememberAnalysis(report, filename) {
+export const getMyChecks = () =>
+  read(CHECKS_KEY, []).filter((c) => c.analyzed_at > Date.now() / 1000 - WEEK);
+
+export function rememberCheck(report, filename) {
   const entry = {
     analysis_id: report.analysis_id,
     access_token: report.access_token,
-    candidate_name: report.candidate_info?.name || "",
-    resume_filename: filename,
-    target_role: report.target_role,
-    match_score: report.executive_summary?.match_score,
+    name: report.candidate_info?.name || filename,
+    job: report.target_role,
+    must_met: report.match.must_met,
+    must_total: report.match.must_total,
     analyzed_at: Date.now() / 1000,
   };
-  localStorage.setItem(ANALYSES_KEY, JSON.stringify([entry, ...getMyAnalyses()].slice(0, 50)));
-}
-
-export const getMyRoles = () => read(ROLES_KEY, {});
-
-export function saveMyRole(name, role) {
-  localStorage.setItem(ROLES_KEY, JSON.stringify({ ...getMyRoles(), [name]: role }));
+  localStorage.setItem(CHECKS_KEY, JSON.stringify([entry, ...getMyChecks()].slice(0, 20)));
 }

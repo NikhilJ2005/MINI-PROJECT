@@ -24,7 +24,7 @@ class ErrorBoundary extends Component {
         <div className="error-boundary">
           <h3>Something went wrong</h3>
           <p>{this.state.error?.message || "An unexpected error occurred."}</p>
-          <button className="submit-btn" onClick={this.handleRetry}>
+          <button className="btn btn-primary" onClick={this.handleRetry}>
             Try Again
           </button>
         </div>

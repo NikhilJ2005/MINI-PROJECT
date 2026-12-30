@@ -16,7 +16,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 import jobs_api  # noqa: E402
 import main  # noqa: E402
-from modules import job_store  # noqa: E402
+from modules import interview, job_store  # noqa: E402
 from modules.resume_match import match_resume, rank, read_lines, suggest_job  # noqa: E402
 from modules.resume_parser import ResumeParser, find_skills  # noqa: E402
 
@@ -85,7 +85,7 @@ def test_sign_in_needs_no_details_and_opens_a_ranked_sample_job(visitor):
 
 JOB_PATHS = [
     ("GET", ""), ("PUT", ""), ("DELETE", ""), ("GET", "/export"), ("POST", "/applicants"),
-    ("PATCH", "/applicants/{a}"), ("DELETE", "/applicants/{a}"), ("GET", "/applicants/{a}/resume"),
+    ("POST", "/applicants/{a}/questions"), ("PATCH", "/applicants/{a}"), ("DELETE", "/applicants/{a}"), ("GET", "/applicants/{a}/resume"),
 ]
 
 
@@ -345,6 +345,77 @@ def test_suggest_job_without_a_title(app):
         "title": "", "skills": [{"name": "Python", "must_have": True}]}
 
 
+# ---------------------------------------------------- interview questions
+def shortlisted(visitor, job):
+    person = visitor.upload(job).json()["id"]
+    url = f"/jobs/{job}/applicants/{person}"
+    visitor.call("PATCH", url, json={"status": "shortlist"})
+    return url
+
+
+def test_questions_come_from_the_resume_when_there_is_no_ai(visitor):
+    job = visitor.new_job()
+    url = shortlisted(visitor, job)
+    result = visitor.call("POST", f"{url}/questions").json()
+    assert result["source"] == "resume"
+    assert [q["skill"] for q in result["items"]] == ["Python", "Docker"]
+    assert "Built payment APIs in Python and Django" in result["items"][0]["question"]
+    assert visitor.applicants(job)[0]["questions"] == result
+    # A new resume or a new skill list makes them out of date.
+    visitor.upload(job, RESUME.replace("Docker", "Docker, AWS"))
+    assert visitor.applicants(job)[0]["questions"] is None
+    visitor.call("POST", f"{url}/questions")
+    visitor.call("PUT", f"/jobs/{job}", json={"title": "Dev", "skills": SKILLS})
+    assert visitor.applicants(job)[0]["questions"] is None
+
+
+def test_questions_are_only_for_the_shortlist(visitor):
+    job = visitor.new_job()
+    person = visitor.upload(job).json()["id"]
+    res = visitor.call("POST", f"/jobs/{job}/applicants/{person}/questions")
+    assert res.status_code == 409 and "Shortlist" in res.json()["detail"]
+
+
+def test_missing_skills_are_asked_about(app):
+    skills = [{"name": "Kubernetes", "must_have": True}, {"name": "Python", "must_have": True}]
+    questions = interview.questions_from_proof(match_resume(RESUME, skills))
+    assert [q["skill"] for q in questions] == ["Python", "Kubernetes"]
+    assert "not on your resume" in questions[1]["question"]
+
+
+def test_ai_questions_are_checked_and_contact_details_removed(visitor, monkeypatch):
+    seen = {}
+
+    def ai(title, match):
+        seen.update(title=title, text=json.dumps(match))
+        return [{"skill": "Python", "question": f"Q{i}", "listen_for": 5} for i in range(12)] + ["junk", {"question": ""}]
+    monkeypatch.setattr(interview, "generate_recruiter_questions", ai)
+    job = visitor.new_job()
+    text = RESUME.replace("used by 40 shops", "for 40 shops, call 98765 43210 or boss@example.com")
+    person = visitor.upload(job, text).json()["id"]
+    url = f"/jobs/{job}/applicants/{person}"
+    visitor.call("PATCH", url, json={"status": "shortlist"})
+    result = visitor.call("POST", f"{url}/questions").json()
+    assert result["source"] == "ai" and len(result["items"]) == interview.MAX_QUESTIONS
+    assert result["items"][0] == {"skill": "Python", "question": "Q0", "listen_for": ""}
+    assert "40 shops" in seen["text"]
+    assert not any(secret in seen["text"] for secret in ("98765", "boss@", "Asha"))
+    # Too few usable questions: fall back to the resume.
+    monkeypatch.setattr(interview, "generate_recruiter_questions", lambda *a: [{"question": "Only one"}])
+    assert visitor.call("POST", f"{url}/questions").json()["source"] == "resume"
+
+
+def test_databases_from_version_1_get_the_new_column(tmp_path):
+    from modules.database import Database
+    db = Database(str(tmp_path / "v1.db"))
+    job_store.JobStore(db)
+    with db._connect() as conn:
+        conn.execute("ALTER TABLE applicants DROP COLUMN questions")
+    job_store.JobStore(db)
+    with db._connect() as conn:
+        assert "questions" in {c["name"] for c in conn.execute("PRAGMA table_info(applicants)").fetchall()}
+
+
 # ----------------------------------------------------------------- export
 def test_excel_export(visitor):
     job = visitor.new_job()
@@ -366,6 +437,9 @@ def test_excel_export(visitor):
     assert values["Notes"].data_type == "s" and values["Notes"].value == '=HYPERLINK("http://x")'
     assert any("Built payment APIs" in str(r[4].value) for r in book["Proof"].iter_rows())
     assert rows("all")["Applicants"].max_row == 3
+    assert "Interview questions" not in book.sheetnames
+    visitor.call("POST", f"/jobs/{job}/applicants/{person}/questions")
+    assert rows("shortlist")["Interview questions"].max_row == 3
 
 
 def test_sample_people_are_made_up():
